@@ -10,8 +10,10 @@ opts=dict(dir='/tmp/dl',group=0,rate=0,fmt='MP4',height=0,subs=False,thumb=False
 # the low-quality combined file; TikTok combined first (voice safety).
 yt=command('https://www.youtube.com/watch?v=abcdefghijk',opts)
 sel=yt[yt.index('-f')+1]
-assert sel.startswith('bv[ext=mp4][vcodec^=avc1]'),sel
-assert sel.index('bv[ext=mp4]')<sel.index('/b[ext=mp4][vcodec^=avc1][acodec^=mp4a]'),sel
+# MP4 now takes the highest resolution available (4K/2K), not H.264 first.
+assert sel.startswith('bv*+ba/b/bv'),sel
+assert 'avc1' not in sel,sel
+assert yt[yt.index('-S')+1].startswith('res,fps,hdr,br'),yt[yt.index('-S')+1]
 tt=command('https://www.tiktok.com/@a/video/123',opts)
 sel=tt[tt.index('-f')+1]
 assert sel.startswith('b[ext=mp4][vcodec^=avc1][acodec^=mp4a]'),sel

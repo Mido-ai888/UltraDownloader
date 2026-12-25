@@ -12,7 +12,7 @@ assert normalize_job('{broken') is None
 assert normalize_job('[]') is None
 job = normalize_job('{"url":"https://example.org","state":1,"at":"bad","opts":{"group":"bad","fmt":"EXE"}}', now=123)
 assert job['state'] == 0 and job['at'] == 123
-assert job['opts']['group'] == 1 and job['opts']['fmt'] == 'MKV'
+assert job['opts']['group'] == 1 and job['opts']['fmt'] == 'MP4'
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp) / 'downloads'
@@ -63,7 +63,8 @@ assert identity('https://www.facebook.com/watch/?v=555') == 'facebook:555'
 tt = 'https://www.tiktok.com/@a/video/123'
 assert download_variants(tt) == [0, 1, 2]
 assert download_variants(tt, 'chrome') == [0, 2]
-assert download_variants('https://example.org/v.mp4') == [0]
+# Other sites start with the normal request, then fall back to impersonation only after a block.
+assert download_variants('https://example.org/v.mp4') == [0, 3, 4]
 assert '--impersonate' in site_args(tt, 0)
 assert any(a.startswith('User-Agent:') for a in site_args(tt, 1))
 assert site_args(tt, 2) == ['--retries', '2', '--extractor-retries', '1']

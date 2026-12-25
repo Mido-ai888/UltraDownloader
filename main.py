@@ -217,7 +217,7 @@ class Window(QMainWindow):
         self.urls.setFixedHeight(104)
         row(source,style.label(t('روابط التحميل','Download links'),'section'),button(t('لصق','Paste'),self.pasteLinks,glyph=4)).setStretch(0,1)
         source.addWidget(self.urls)
-        row(source,style.label(t('ضع كل رابط في سطر مستقل','Enter one URL per line')),button(t('تحليل أول رابط','Analyze first link'),self.analyze,glyph=5),button(t('تحميل بأعلى جودة','Best quality'),lambda:self.add(best=True),True,0)).setStretch(0,1)
+        row(source,style.label(t('ضع كل رابط في سطر مستقل','Enter one URL per line')),button(t('تحليل أول رابط','Analyze first link'),self.analyze,glyph=5)).setStretch(0,1)
         preview=style.card(v)
         self.previewFrame=preview.parentWidget()
         self.previewFrame.hide()
@@ -279,10 +279,12 @@ class Window(QMainWindow):
         self.items=edit(t('أرقام مثل 1,3-6 أو فارغ للكل','Items 1,3-6 or blank for all'))
         self.clip=edit('00:00:10-00:01:30')
         row(details,self.play,self.items,t('مقطع','Clip'),self.clip)
-        # Custom calendar, not QDateTimeEdit/QCalendarWidget: the
-        # native calendar ignored our styling on Windows (English
-        # month, red weekends, square grid) despite Linux previews.
-        self.when=style.DateTimeField(ar)
+        self.when=QDateTimeEdit(QDateTime.currentDateTime())
+        self.when.setCalendarPopup(True)
+        self.when.setLayoutDirection(Qt.LeftToRight)
+        self.when.setDisplayFormat('yyyy-MM-dd HH:mm')
+        self.when.setMinimumHeight(46)
+        style.style_calendar(self.when,ar)
         self.scheduled=style.Switch(t('جدولة','Schedule'))
         row(details,self.scheduled,self.when)
         self.fmt.currentIndexChanged.connect(lambda n:self.quality.setEnabled(n<3))
@@ -291,7 +293,13 @@ class Window(QMainWindow):
         self.pathLabel.setLayoutDirection(Qt.LeftToRight)
         self.pathLabel.setTextFormat(Qt.PlainText)
         self.pathLabel.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-        row(custom,button(t('مجلد الحفظ','Save to'),self.folder,glyph=6),self.pathLabel,button(t('إضافة إلى القائمة','Add to queue'),self.add,False,0)).setStretch(1,1)
+        self.openFolderButton=button(t('فتح المجلد','Open folder'),self.openSaveFolder,glyph=6)
+        self.openFolderButton.setToolTip(t('افتح مجلد الحفظ في مستكشف الملفات','Open the save folder in Explorer'))
+        self.addButton=button(t('تحميل / إضافة إلى القائمة','Download / add to queue'),self.add,True,0)
+        self.addButton.setToolTip(t('Ctrl+Enter','Ctrl+Enter'))
+        row(custom,button(t('مجلد الحفظ','Save to'),self.folder,glyph=6),self.pathLabel,self.openFolderButton,self.addButton).setStretch(1,1)
+        # Ctrl+Enter inside the link box starts the download right away.
+        self.urls.installEventFilter(self)
         v.addStretch()
         self.views=[]
         for pageIndex,page in enumerate([q,hist]):
@@ -320,15 +328,21 @@ class Window(QMainWindow):
             table.verticalHeader().setDefaultSectionSize(49)
             table.setShowGrid(False)
             style.style_table(table)
-            table.controls=[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in enumerate([t('إيقاف مؤقت','Pause'),t('استكمال / إعادة','Resume / retry'),t('فتح الملف','Open file'),t('المجلد','Folder'),t('تفاصيل','Details'),t('حذف','Delete')])]
+            # One 'Delete' button deletes one or many selected rows.
+            specs=[('pause',t('إيقاف مؤقت','Pause')),('resume',t('استكمال / إعادة','Resume / retry')),('open',t('فتح الملف','Open file')),('folder',t('المجلد','Folder')),('details',t('تفاصيل','Details')),('delete',t('حذف','Delete'))]
+            if pageIndex==1:specs=[x for x in specs if x[0]!='pause']  # history holds finished jobs
+            table.actions=[k for k,_ in specs]
+            table.controls=[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in specs]
             row(page,*table.controls)
-            table.bulkControls=[button(t('حذف المحدد','Delete selected'),lambda w=table:self.deleteSelected(w)),button(t('تنظيف المكتمل والفاشل','Clear done and failed'),self.clearFinished)]
+            table.bulkControls=[button(t('تنظيف المكتمل والفاشل','Clear done and failed'),self.clearFinished)]
+            table.setContextMenuPolicy(Qt.CustomContextMenu)
+            table.customContextMenuRequested.connect(lambda pos,w=table:self.rowMenu(w,pos))
             if pageIndex==0:
                 table.allControls=[button(t('إيقاف الكل','Pause all'),self.pauseAll),button(t('استكمال الكل','Resume all'),self.resumeAll)]
                 row(page,*table.allControls,*table.bulkControls).addStretch()
             else:
                 row(page,*table.bulkControls).addStretch()
-            table.doubleClicked.connect(lambda index,w=table:self.action(w,2))
+            table.doubleClicked.connect(lambda index,w=table:self.action(w,'open'))
             table.itemSelectionChanged.connect(lambda w=table:self.controls(w))
             page.addWidget(table,1)
             overlay=QVBoxLayout(table.viewport())
@@ -399,16 +413,18 @@ class Window(QMainWindow):
         self.monitor=check('monitor',t('التقاط الروابط المنسوخة','Capture copied links'))
         self.hideTray=check('tray',t('إغلاق إلى الخلفية','Close to tray'))
         row(s,self.monitor,self.hideTray)
-        self.insecure=check('insecure',t('تجاوز التحقق من شهادة SSL عند فشل الاتصال','Bypass SSL certificate checks when connections fail'))
-        row(s,self.insecure)
-        row(s,style.label(t('تحذير: التجاوز بيقلل أمان الاتصال. سيبه مقفول إلا لو الشبكة عندك بتكسر الشهادات وانت واثق فيها، واقفله بعد ما تخلص.','Warning: bypassing weakens connection security. Leave it off unless your network breaks certificates and you trust it; turn it back off afterwards.'),'hint'))
+        # SSL bypass option removed from Settings; always verify certificates.
+        prefs.setValue('insecure','0')
+        class _AlwaysOff:
+            def isChecked(self):return False
+        self.insecure=_AlwaysOff()
         s.addWidget(style.label(t('التحديث الذاتي','Self-update'),'section'))
         self.autoEngine=check('autoEngine',t('تحديث محرك التحميل تلقائيًا','Update the download engine automatically'),'1')
         self.autoApp=check('autoAppUpdate',t('فحص تحديثات البرنامج تلقائيًا','Check for app updates automatically'),'1')
         s.addWidget(self.autoEngine)
         s.addWidget(self.autoApp)
         self.engineLabel=style.label(t('محرك yt-dlp: جارٍ الفحص…','yt-dlp engine: checking…'))
-        row(s,button(t('English • بعد إعادة التشغيل','العربية • restart required'),self.language),button(t('تحديث محرك yt-dlp','Update yt-dlp'),lambda:self.work(lambda:self.runEngineUpdate())),button(t('إصلاح المحرك','Repair engine'),lambda:self.work(lambda:self.runEngineUpdate(repair=True))))
+        row(s,button(t('English • بعد إعادة التشغيل','العربية • restart required'),self.language),button(t('تحديث / إصلاح المحرك','Update / repair engine'),lambda:self.work(lambda:self.runEngineUpdateOrRepair())))
         s.addWidget(self.engineLabel)
         self.appLabel=style.label(t('إصدار البرنامج ','App version ')+updater.APP_VERSION)
         row(s,button(t('فحص تحديث البرنامج','Check for app update'),lambda:self.checkAppUpdate(manual=True)),self.appLabel)
@@ -512,9 +528,20 @@ class Window(QMainWindow):
         path=QFileDialog.getOpenFileName(self,'OAuth','','JSON (*.json)')[0]
         if path:self.work(lambda:login(path))
     def engineText(self,version):
-        if not version:return t('محرك yt-dlp غير متاح — دوس «إصلاح المحرك»','yt-dlp engine unavailable — press Repair engine')
+        if not version:return t('محرك yt-dlp غير متاح — دوس «تحديث / إصلاح المحرك»','yt-dlp engine unavailable — press Update / repair engine')
         stale=ytdlp_stale(version)
         return 'yt-dlp '+version+(t(' • قديم',' • outdated') if stale else t(' • حديث',' • up to date'))
+    def runEngineUpdateOrRepair(self):
+        # One button: update yt-dlp; if it is missing, broken, or the
+        # update fails, re-download a verified copy (repair).
+        exe=BIN/'yt-dlp.exe'
+        if not exe.is_file() or not updater.engine_version(exe):
+            return self.runEngineUpdate(repair=True)
+        try:return self.runEngineUpdate()
+        except ValueError as e:
+            if self.active or self.analyzing or self.updating:raise
+            try:return self.runEngineUpdate(repair=True)
+            except ValueError:raise e
     def runEngineUpdate(self,repair=False):
         # Manual update/repair; refuses while downloads run so the
         # binary is never swapped under a live job.
@@ -530,7 +557,7 @@ class Window(QMainWindow):
         finally:self.updating=False
         self.eventData.emit(('engine',self.engineText(updater.engine_version(BIN/'yt-dlp.exe'))))
         if not ok:
-            raise ValueError(t('تحديث محرك yt-dlp فشل ورجعت للنسخة السابقة. اتأكد من النت وجرّب «إصلاح المحرك».','yt-dlp update failed and the previous version was restored. Check your connection and try Repair engine.')+' ('+str(info)+')')
+            raise ValueError(t('تحديث محرك yt-dlp فشل ورجعت للنسخة السابقة. اتأكد من النت وجرّب «تحديث / إصلاح المحرك».','yt-dlp update failed and the previous version was restored. Check your connection and try Update / repair engine.')+' ('+str(info)+')')
         return t('محرك yt-dlp بقى ','yt-dlp is now ')+info+t(' • محاكاة المتصفح متاحة',' • Browser impersonation available')
     def startupChecks(self):
         # Background only: never blocks the window, at most once a day
@@ -552,7 +579,7 @@ class Window(QMainWindow):
                             else:ok,info=updater.repair_engine(exe,DATA/'backups',requests.get)
                         finally:self.updating=False
                         self.eventData.emit(('engine',self.engineText(updater.engine_version(BIN/'yt-dlp.exe'))))
-                        self.eventData.emit(('note',t('حدّثت محرك التحميل تلقائيًا إلى ','Download engine auto-updated to ')+info if ok else t('تحديث محرك التحميل التلقائي فشل، والنسخة السابقة شغالة. جرّب «إصلاح المحرك» من الإعدادات.','Automatic engine update failed; the previous version still works. Try Repair engine in Settings.')))
+                        self.eventData.emit(('note',t('حدّثت محرك التحميل تلقائيًا إلى ','Download engine auto-updated to ')+info if ok else t('تحديث محرك التحميل التلقائي فشل، والنسخة السابقة شغالة. جرّب «تحديث / إصلاح المحرك» من الإعدادات.','Automatic engine update failed; the previous version still works. Try Update / repair engine in Settings.')))
             if self.autoApp.isChecked() and updater.should_check(get('lastAppCheck',0)):
                 prefs.setValue('lastAppCheck',time.time())
                 release=updater.fetch_latest_release(requests.get)
@@ -623,6 +650,16 @@ class Window(QMainWindow):
             except Exception as e:self.eventData.emit(('boterr' if kind=='bot' else 'error',str(e)))
         self.note('…')
         background(run)
+    def eventFilter(self,obj,event):
+        if obj is getattr(self,'urls',None) and event.type()==QEvent.KeyPress and event.key() in (Qt.Key_Return,Qt.Key_Enter) and event.modifiers()&Qt.ControlModifier:
+            self.add()
+            return True
+        return super().eventFilter(obj,event)
+    def openSaveFolder(self):
+        p=Path(self.dest.text()).expanduser()
+        try:p.mkdir(parents=True,exist_ok=True)
+        except OSError:return self.note(t('تعذّر فتح مجلد الحفظ','Could not open the save folder'))
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
     def analyze(self):
         u=self.urls.toPlainText().strip().partition('\n')[0].strip()
         if not valid(u):return self.note(t('الرابط غير صالح','Invalid URL'))
@@ -690,7 +727,7 @@ class Window(QMainWindow):
                     self.note(j['detail'])
                 else:
                     summary=failure(j.get('error',''),ar)[0]
-                    j.update(state=4,detail=summary+t(' وتحديث المحرك التلقائي فشل، جرّب «إصلاح المحرك» من الإعدادات.',' Automatic engine update also failed; try Repair engine in Settings.'))
+                    j.update(state=4,detail=summary+t(' وتحديث المحرك التلقائي فشل، جرّب «تحديث / إصلاح المحرك» من الإعدادات.',' Automatic engine update also failed; try Update / repair engine in Settings.'))
                     self.tray.showMessage(t('تعذّر التحميل','Failed'),j['detail'])
                     if j.get('remote'):self.notifyBot('تعذّر التحميل ❌ '+j['detail'])
                 self.save(job_id)
@@ -748,6 +785,7 @@ class Window(QMainWindow):
                     m=re.match(r'([\d.]+)\s*(KiB|MiB|GiB|KB|MB|GB)',value.get('size',''))
                     if m:j['size']=int(float(m.group(1))*{'KiB':1024,'MiB':1048576,'GiB':1073741824,'KB':1000,'MB':1000000,'GB':1000000000}[m.group(2)])
                 elif k=='partial':j['partial']=value
+                elif k=='playlist':j['playlist']=value
                 elif k=='file':
                     j['file']=value
                     if value not in j.setdefault('files',[]):j['files'].append(value)
@@ -792,7 +830,7 @@ class Window(QMainWindow):
         # MP4 is the basic format everywhere (bot and manual Best
         # quality included); H.264/AAC is preferred in engine.command
         # so files play in Telegram/iPhone. Height 0 = best available.
-        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt=remote_opts.get('fmt','MP4') if remote else ('MP4' if best else self.fmt.currentText()),height=remote_opts.get('height',0) if remote else (0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1])),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip,insecure=self.insecure.isChecked())
+        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt=remote_opts.get('fmt','MP4') if remote else ('MP4' if best else self.fmt.currentText()),height=remote_opts.get('height',0) if remote else (0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1])),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip,insecure=False)
         if o['fmt'] in ('MP3','WAV','Photos'):o['height']=0
         if o['fmt']=='Photos' and (clip or items or o['all']):
             return self.note(t('ألغِ القص واختيار القائمة عند تحميل الصور','Clear clip and playlist options for photos'))
@@ -800,15 +838,25 @@ class Window(QMainWindow):
         duplicate=[]
         opt_keys=('fmt','clip','items','all','height','subs','thumb','dir','group','rate','cookies','insecure')
         existing={(identity(j['url'],j['opts']['all']),tuple(j['opts'].get(k) for k in opt_keys)) for j in self.jobs.values() if j['state']!=3 or Path(j['file']).is_file()}
+        # Same link already queued, running or paused (not finished/failed).
+        active_ids={identity(j['url'],j['opts']['all']) for j in self.jobs.values() if j['state'] in (0,1,2)}
+        active_dup=[]
         next_id=max(self.jobs,default=0)+1
         for u in lines:
-            key=(identity(u,o['all']),tuple(o[k] for k in opt_keys))
+            job_opts=dict(o)
+            if o['fmt']!='Photos' and is_playlist_url(u):job_opts['all']=True
+            key=(identity(u,job_opts['all']),tuple(job_opts[k] for k in opt_keys))
+            if key[0] in active_ids:
+                active_dup.append(u)
+                duplicate.append(u)
+                continue
             if key in existing:
                 duplicate.append(u)
                 continue
             existing.add(key)
+            active_ids.add(key[0])
             i=next_id;next_id+=1
-            self.jobs[i]=dict(url=u,opts=dict(o),title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',files=[],remote=bool(remote),tries=0,error='',partial='',silent=False,size=0,speed='',eta='')
+            self.jobs[i]=dict(url=u,opts=job_opts,title=u,state=0,at=self.when.dateTime().toSecsSinceEpoch() if self.scheduled.isChecked() and not remote else time.time(),detail='',file='',files=[],remote=bool(remote),tries=0,error='',partial='',silent=False,size=0,speed='',eta='')
             self.save(i,commit=False)
             added+=1
         if added:self.db.commit()
@@ -818,7 +866,8 @@ class Window(QMainWindow):
                 self.urls.setPlainText('\n'.join(invalid))
                 self.page(1)
             message=t('تمت الإضافة','Added')+f' {added}'
-            if duplicate:message+=t(' • مكرر ',' • Duplicates ')+str(len(duplicate))
+            if active_dup:message+=t(' • الرابط موجود بالفعل في قائمة التحميل ولم يُضف مرة أخرى ',' • Already in the download queue, not added again ')+f'({len(active_dup)})'
+            if len(duplicate)>len(active_dup):message+=t(' • مكرر ',' • Duplicates ')+str(len(duplicate)-len(active_dup))
             if invalid:message+=t(' • روابط غير صالحة بقيت في الإدخال ',' • Invalid links left in input ')+str(len(invalid))
             self.note(message)
         return added
@@ -989,6 +1038,9 @@ class Window(QMainWindow):
                             accept(path)
                         elif line.strip():
                             logs.append(line.strip())
+                            counter=playlist_counter(line) if not photos else None
+                            if tag=='PL':counter=playlist_counter('PL '+v)
+                            if counter:emit('playlist',f'{counter[0]} / {counter[1]}')
                             if re.search(r'\[Merger\]|\[ExtractAudio\]|\[VideoConvertor\]|Merging formats|Deleting original',line):
                                 merging=True
                                 emit('detail',t('جارٍ دمج الصوت والصورة…','Merging audio and video…'))
@@ -1034,9 +1086,44 @@ class Window(QMainWindow):
                 error=bad[-1] if bad and not logs else (error_lines(logs) or 'No media')
                 # Only site-block / network failures are worth another
                 # connection method; login, format, disk etc. would repeat.
-                if handle[1] or not re.search(r'403|412|blocked|captcha|unexpected response|unable to (?:extract|download)|timed out|timeout|connection|impersonate|fresh cookies|sign in|ssl|certificate|handshake',error,re.I):break
+                if handle[1] or not re.search(r'403|412|cloudflare|blocked|captcha|unexpected response|unable to (?:extract|download)|timed out|timeout|connection|impersonate|fresh cookies|sign in|ssl|certificate|handshake',error,re.I):break
         except Exception as e:error=str(e)
         emit('end',error)
+    def rowMenu(self,table,pos):
+        index=table.indexAt(pos)
+        if not index.isValid() or index.row()>=len(getattr(table,'ids',[])):return
+        if not table.selectionModel().isRowSelected(index.row(),QModelIndex()):
+            table.clearSelection()
+            table.selectionModel().select(table.model().index(index.row(),0),QItemSelectionModel.ClearAndSelect|QItemSelectionModel.Rows)
+            table.setCurrentCell(index.row(),0)
+        i=table.ids[index.row()]
+        j=self.jobs.get(i)
+        if j is None:return
+        menu=QMenu(table)
+        menu.setAttribute(Qt.WA_TranslucentBackground)
+        menu.setLayoutDirection(Qt.RightToLeft if ar else Qt.LeftToRight)
+        file=Path(j['file']) if j.get('file') else None
+        has_file=bool(file and file.is_file())
+        folder=file.parent if has_file else Path(j['opts']['dir'])
+        a_open=menu.addAction(t('فتح الملف','Open file'))
+        a_open.setEnabled(has_file)
+        a_folder=menu.addAction(t('فتح المجلد','Open folder'))
+        a_folder.setEnabled(has_file or folder.is_dir())
+        a_copy=menu.addAction(t('نسخ الرابط','Copy URL'))
+        menu.addSeparator()
+        a_delete=menu.addAction(t('حذف','Delete'))
+        rows=[r.row() for r in table.selectionModel().selectedRows() if r.row()<len(table.ids)]
+        a_delete.setEnabled(any(table.ids[r] in self.jobs and self.jobs[table.ids[r]]['state']!=1 and table.ids[r] not in self.active for r in rows))
+        chosen=menu.exec(table.viewport().mapToGlobal(pos))
+        if chosen is a_open:self.action(table,'open')
+        elif chosen is a_folder:
+            target=folder
+            if target.exists():QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+            else:self.note(t('المجلد غير موجود','Folder not found'))
+        elif chosen is a_copy:
+            QApplication.clipboard().setText(j['url'])
+            self.note(t('اتنسخ الرابط','URL copied'))
+        elif chosen is a_delete:self.deleteSelected(table)
     def resetOrAdd(self,table):
         for w,search,filt,sort in self.views:
             if w is table:
@@ -1049,12 +1136,13 @@ class Window(QMainWindow):
     def controls(self,table):
         selected=table.selectionModel().selectedRows()
         j=self.jobs[table.ids[selected[0].row()]] if selected and selected[0].row()<len(table.ids) else None
-        for b,enabled in zip(table.controls,[j and j['state'] in (0,1),j and j['state'] in (2,4),j and j['file'],j,j,j and j['state']!=1]):
-            b.setEnabled(bool(enabled))
+        rows=[r.row() for r in table.selectionModel().selectedRows() if r.row()<len(getattr(table,'ids',[]))]
+        deletable=any(table.ids[r] in self.jobs and self.jobs[table.ids[r]]['state']!=1 and table.ids[r] not in self.active for r in rows)
+        enabled={'pause':j and j['state'] in (0,1),'resume':j and j['state'] in (2,4),'open':j and j['file'],'folder':j,'details':j,'delete':deletable}
+        for b,k in zip(table.controls,table.actions):
+            b.setEnabled(bool(enabled[k]))
         if hasattr(table,'bulkControls'):
-            rows=table.selectionModel().selectedRows()
-            table.bulkControls[0].setEnabled(any(table.ids[r.row()] in self.jobs and self.jobs[table.ids[r.row()]]['state']!=1 for r in rows if r.row()<len(getattr(table,'ids',[]))))
-            table.bulkControls[1].setEnabled(any(x['state'] in (3,4) for x in self.jobs.values()))
+            table.bulkControls[0].setEnabled(any(x['state'] in (3,4) for x in self.jobs.values()))
         if hasattr(table,'allControls'):
             table.allControls[0].setEnabled(any(x['state'] in (0,1) for x in self.jobs.values()))
             table.allControls[1].setEnabled(any(x['state'] in (2,4) for x in self.jobs.values()))
@@ -1085,7 +1173,10 @@ class Window(QMainWindow):
                 if not size and j['state']==3 and j.get('file'):
                     try:size=j['size']=Path(j['file']).stat().st_size
                     except OSError:size=0
-                for c,x in enumerate([j['title'],states[j['state']],j['detail'],sizes(size),time.strftime('%Y-%m-%d %H:%M',time.localtime(j['at']))]):
+                progress=j['detail']
+                if j['opts'].get('all') and j.get('playlist'):
+                    progress=j['playlist']+((' • '+progress) if progress else '')
+                for c,x in enumerate([j['title'],states[j['state']],progress,sizes(size),time.strftime('%Y-%m-%d %H:%M',time.localtime(j['at']))]):
                     item=table.item(r,c)
                     if item is None:item=QTableWidgetItem();table.setItem(r,c,item)
                     if item.text()!=x:item.setText(x);item.setToolTip(x)
@@ -1139,26 +1230,23 @@ class Window(QMainWindow):
             self.note(t('اتنظفت القائمة','List cleaned')+f' ({len(ids)})')
         self.refresh()
     def action(self,table,k):
+        if isinstance(k,int):k=('pause','resume','open','folder','details','delete')[k]
         if not table.selectedItems():return self.note(t('اختر مهمة','Select a job'))
         i=table.ids[table.selectedItems()[0].row()]
         j=self.jobs[i]
-        if k==0:
+        if k=='pause':
             self.pauseJob(i)
-        elif k==1 and i in self.active:return self.note(t('المهمة لسه بتقف، استنى ثواني وجرّب الاستكمال تاني','The job is still stopping; wait a few seconds and resume again'))
-        elif k==1 and j['state']!=3:j.update(state=0,tries=0,at=time.time())
-        elif k in (2,3):
+        elif k=='resume' and i in self.active:return self.note(t('المهمة لسه بتقف، استنى ثواني وجرّب الاستكمال تاني','The job is still stopping; wait a few seconds and resume again'))
+        elif k=='resume' and j['state']!=3:j.update(state=0,tries=0,at=time.time())
+        elif k in ('open','folder'):
             p=Path(j['file'] or j['opts']['dir'])
-            if k==3 and p.is_file():p=p.parent
-            if k==2 and (not p.is_file() or p.suffix.lower() not in ('.mkv','.mp4','.webm','.mp3','.wav','.jpg','.jpeg','.png','.webp','.gif','.avif')):return self.note('—')
+            if k=='folder' and p.is_file():p=p.parent
+            if k=='open' and (not p.is_file() or p.suffix.lower() not in ('.mkv','.mp4','.webm','.mp3','.wav','.jpg','.jpeg','.png','.webp','.gif','.avif')):return self.note('—')
             if p.exists():QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
-        elif k==5:
+        elif k=='delete':
             if j['state']==1 or i in self.active:return self.note(t('أوقف المهمة واستنى لما تقف خالص الأول','Pause the job and wait for it to stop first'))
-            del self.jobs[i]
-            self.db.execute('delete from jobs where id=?',(i,))
-            self.db.commit()
-            self.refresh()
-            return
-        elif k==4:
+            return self.deleteSelected(table)
+        elif k=='details':
             box=QMessageBox(self)
             box.setTextFormat(Qt.PlainText)
             box.setText('\n'.join([j['url'],j['file'],j['detail'],j.get('error','')]))

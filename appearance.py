@@ -59,7 +59,8 @@ class ChoiceRow(QStyledItemDelegate):
         desc=self.box.descriptions[index.row()] if index.row()<len(self.box.descriptions) else ''
         font,small=self._fonts(checked,index.data() or '')
         p.setFont(font)
-        p.setPen(QColor('white') if checked else QColor('#f7fbff'))
+        if checked: p.setPen(QColor('white'))
+        else: p.setPen(QColor('#f7fbff' if _dark else '#10243e'))
         align=Qt.AlignAbsolute|(Qt.AlignRight if rtl else Qt.AlignLeft)
         # 20px breathing room on the text side, 44px reserved for
         # the check mark on the other side: clean RTL alignment.
@@ -69,7 +70,8 @@ class ChoiceRow(QStyledItemDelegate):
             p.drawText(titleRect,align|Qt.AlignVCenter,
                        p.fontMetrics().elidedText(index.data() or '',Qt.ElideRight,titleRect.width()))
             p.setFont(small)
-            p.setPen(QColor('#e8f3ff') if checked else QColor('#c7dcf2'))
+            if checked: p.setPen(QColor('#e8f3ff'))
+            else: p.setPen(QColor('#c7dcf2' if _dark else '#46617e'))
             descRect=QRect(textRect.left(),int(rect.top())+31,textRect.width(),25)
             p.drawText(descRect,align|Qt.AlignVCenter,
                        p.fontMetrics().elidedText(desc,Qt.ElideRight,descRect.width()))
@@ -82,6 +84,33 @@ class ChoiceRow(QStyledItemDelegate):
             p.setPen(QPen(QColor('white'),2.2,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
             p.drawPolyline(QPolygonF([QPointF(x-5,y),QPointF(x-2,y+3.5),QPointF(x+5.5,y-4.5)]))
         p.restore()
+
+
+_replay_guard=False
+
+def replay_click(global_pos, button):
+    """Deliver a click that a popup swallowed to the widget underneath.
+
+    Qt popup windows grab the mouse: the press that dismisses them is
+    eaten, so the control under the cursor never sees it. After the
+    popup is closed, send that press and release to the widget there.
+    """
+    global _replay_guard
+    if _replay_guard:
+        return
+    target=QApplication.widgetAt(global_pos)
+    if target is None or not target.isVisible() or not target.isEnabled():
+        return
+    local=QPointF(target.mapFromGlobal(global_pos))
+    glob=QPointF(global_pos)
+    _replay_guard=True
+    try:
+        press=QMouseEvent(QEvent.MouseButtonPress, local, glob, button, button, Qt.NoModifier)
+        QApplication.sendEvent(target, press)
+        release=QMouseEvent(QEvent.MouseButtonRelease, local, glob, button, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(target, release)
+    finally:
+        _replay_guard=False
 
 class Choices(QWidget):
     """Dropdown popup: a rounded island containing the choice list.
@@ -149,13 +178,22 @@ class Choices(QWidget):
                     return True
             if event.type()==QEvent.KeyPress and event.key()==Qt.Key_Escape:
                 self.hide();return True
-        # Click anywhere outside the popup (and not on the field,
-        # whose own click toggles it) closes it.
-        if self.isVisible() and event.type()==QEvent.MouseButtonPress:
+        # Clicking the field/arrow while open closes the popup (toggle).
+        # Clicking anywhere else outside closes it AND passes that same
+        # click to the control underneath, so sidebar buttons, other
+        # dropdowns and inputs respond on the first click.
+        if self.isVisible() and event.type()==QEvent.MouseButtonPress and not _replay_guard:
             pos=event.globalPosition().toPoint()
             field=QRect(self.box.mapToGlobal(QPoint(0,0)),self.box.size())
-            if not self.geometry().contains(pos) and not field.contains(pos):
+            if self.geometry().contains(pos):
+                return super().eventFilter(watched,event)
+            if field.contains(pos):
                 self.hide()
+                return True
+            button=event.button()
+            self.hide()
+            QTimer.singleShot(0, lambda pos=QPoint(pos), button=button: replay_click(pos, button))
+            return True
         if self.isVisible() and event.type()==QEvent.KeyPress and event.key()==Qt.Key_Escape:
             self.hide();return True
         return super().eventFilter(watched,event)
@@ -196,8 +234,12 @@ class Choices(QWidget):
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(self.rect(),Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        p.setPen(QPen(QColor(255,255,255,40),1))
-        p.setBrush(QColor(4,16,31,255))
+        if _dark:
+            p.setPen(QPen(QColor(255,255,255,36),1))
+            p.setBrush(QColor(4,16,31,255))
+        else:
+            p.setPen(QPen(QColor('#c7d9ef'),1))
+            p.setBrush(QColor(255,255,255,255))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5,0.5,-0.5,-0.5),
                           ChoiceRow.OUTER_RADIUS,ChoiceRow.OUTER_RADIUS)
         p.end()
@@ -345,10 +387,6 @@ class Switch(QCheckBox):
         font=QFont(QApplication.font())
         font.setPixelSize(max(16,font.pixelSize()))
         self.setFont(font)
-        # Hard-fixed width: a layout must never stretch the switch
-        # across the whole row (on Windows that turned it into a long
-        # rectangular frame with a circle at the edge).
-        self.setFixedSize(self.sizeHint())
         self._pos=1.0 if self.isChecked() else 0.0
         self._anim=QPropertyAnimation(self,b'knobPos',self)
         self._anim.setDuration(160)
@@ -372,10 +410,7 @@ class Switch(QCheckBox):
         width=self.fontMetrics().horizontalAdvance(self.text())+self.TRACK_W+self.GAP+36
         return QSize(width,38)
     def minimumSizeHint(self):
-        return self.sizeHint()
-    def setText(self,text):
-        super().setText(text)
-        self.setFixedSize(self.sizeHint())
+        return QSize(self.TRACK_W+self.GAP+40,38)
     def hitButton(self,pos):
         return self.rect().contains(pos)
     def paintEvent(self,event):
@@ -471,19 +506,128 @@ class CalendarDay(QStyledItemDelegate):
         p.drawText(opt.rect,Qt.AlignCenter,str(index.data(Qt.DisplayRole) or ''))
         p.restore()
 
+def _chevron_icon(direction, color, size=22):
+    pix=QPixmap(size*2, size*2)
+    pix.fill(Qt.transparent)
+    p=QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen=QPen(QColor(color), 3.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    c=size
+    if direction=='left':
+        pts=[QPointF(c+5, c-9), QPointF(c-5, c), QPointF(c+5, c+9)]
+    elif direction=='right':
+        pts=[QPointF(c-5, c-9), QPointF(c+5, c), QPointF(c-5, c+9)]
+    elif direction=='up':
+        pts=[QPointF(c-9, c+5), QPointF(c, c-5), QPointF(c+9, c+5)]
+    else:
+        pts=[QPointF(c-9, c-5), QPointF(c, c+5), QPointF(c+9, c-5)]
+    p.drawPolyline(QPolygonF(pts))
+    p.end()
+    pix.setDevicePixelRatio(2)
+    return QIcon(pix)
+
+class CalendarChrome(QObject):
+    """Rounded, frameless calendar popup with no square outer window."""
+    RADIUS=22
+    def __init__(self, edit):
+        super().__init__(edit)
+        self.edit=edit
+        self.cal=edit.calendarWidget()
+        self.popup=self.cal.window()
+        self._apply_window()
+        self.popup.installEventFilter(self)
+        self.cal.installEventFilter(self)
+        self.edit.installEventFilter(self)
+    def _apply_window(self):
+        popup=self.popup
+        popup.setWindowFlags(Qt.Popup|Qt.FramelessWindowHint|Qt.NoDropShadowWindowHint)
+        popup.setAttribute(Qt.WA_TranslucentBackground, True)
+        popup.setAttribute(Qt.WA_NoSystemBackground, True)
+        popup.setAutoFillBackground(False)
+        self.cal.setAutoFillBackground(False)
+        self.cal.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.cal.setFrameShape(QFrame.NoFrame) if hasattr(self.cal, 'setFrameShape') else None
+    def _mask(self):
+        popup=self.popup
+        if popup.width()<=0 or popup.height()<=0:
+            return
+        path=QPainterPath()
+        path.addRoundedRect(QRectF(popup.rect()), self.RADIUS, self.RADIUS)
+        popup.setMask(QRegion(path.toFillPolygon().toPolygon()))
+    def _paint_popup(self):
+        popup=self.popup
+        p=QPainter(popup)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(popup.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        if _dark:
+            p.setPen(QPen(QColor('#1d3a5c'), 1))
+            p.setBrush(QColor('#0a1a2e'))
+        else:
+            p.setPen(QPen(QColor('#c7d9ef'), 1))
+            p.setBrush(QColor('#ffffff'))
+        p.drawRoundedRect(QRectF(popup.rect()).adjusted(0.5,0.5,-0.5,-0.5), self.RADIUS, self.RADIUS)
+        p.end()
+    def eventFilter(self, watched, event):
+        if watched is self.popup:
+            if event.type() in (QEvent.Show, QEvent.Resize):
+                self._apply_window()
+                self._mask()
+                self._refresh_arrows()
+            if event.type()==QEvent.Paint:
+                self._paint_popup()
+                return True
+        if watched is self.edit and event.type()==QEvent.Paint:
+            # Let the field paint itself, then draw a clean chevron
+            # inside the rounded pill (the native drop-down is hidden).
+            QTimer.singleShot(0, self.edit.update)
+        return super().eventFilter(watched, event)
+    def _refresh_arrows(self):
+        color='#d6e8ff' if _dark else '#0f63d6'
+        # RTL calendar: previous month is on the right visually? Keep
+        # each button's own side: prev is the earlier-month control.
+        prev=self.cal.findChild(QToolButton,'qt_calendar_prevmonth')
+        nxt=self.cal.findChild(QToolButton,'qt_calendar_nextmonth')
+        if prev is not None:
+            prev.setIcon(_chevron_icon('left' if not self.cal.isRightToLeft() else 'right', color))
+            prev.setIconSize(QSize(18,18))
+            prev.setText('')
+        if nxt is not None:
+            nxt.setIcon(_chevron_icon('right' if not self.cal.isRightToLeft() else 'left', color))
+            nxt.setIconSize(QSize(18,18))
+            nxt.setText('')
+
+class DateChevron(QWidget):
+    def __init__(self, edit):
+        super().__init__(edit)
+        self.edit=edit
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setFixedSize(30, 30)
+    def paintEvent(self, event):
+        p=QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        color=QColor('#6db3ff' if _dark else '#0f63d6')
+        p.setPen(QPen(color, 2.1, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        x=self.width()/2
+        y=self.height()/2
+        opened=self.edit.calendarWidget() is not None and self.edit.calendarWidget().isVisible()
+        dy=-2.6 if opened else 2.6
+        p.drawPolyline(QPolygonF([QPointF(x-5.2, y-dy), QPointF(x, y+dy), QPointF(x+5.2, y-dy)]))
+        p.end()
+
 def style_calendar(edit,ar):
     cal=edit.calendarWidget()
     if cal is None:return
     locale=QLocale('ar_EG' if ar else 'en_US')
-    # Calendar names follow the UI language; the field itself keeps
-    # plain Latin digits (2026-12-25 12:43) in both languages.
     edit.setLocale(QLocale('en_US'));cal.setLocale(locale)
     cal.setGridVisible(False)
     cal.setVerticalHeaderFormat(QCalendarWidget.NoVerticalHeader)
     cal.setHorizontalHeaderFormat(QCalendarWidget.ShortDayNames)
     cal.setFirstDayOfWeek(Qt.Saturday if ar else Qt.Monday)
     cal.setNavigationBarVisible(True)
-    cal.setAutoFillBackground(True)
+    cal.setAutoFillBackground(False)
     view=cal.findChild(QAbstractItemView,'qt_calendar_calendarview')
     if view is not None:
         view.setItemDelegate(CalendarDay(cal))
@@ -491,145 +635,41 @@ def style_calendar(edit,ar):
         view.setShowGrid(False) if hasattr(view,'setShowGrid') else None
         view.setFrameShape(QFrame.NoFrame)
         view.viewport().setAutoFillBackground(False)
-    for name,glyph in [('qt_calendar_prevmonth','‹'),('qt_calendar_nextmonth','›')]:
+    for name in ('qt_calendar_prevmonth','qt_calendar_nextmonth'):
         btn=cal.findChild(QToolButton,name)
         if btn is not None:
-            btn.setIcon(QIcon());btn.setText(glyph);btn.setToolButtonStyle(Qt.ToolButtonTextOnly)
-            btn.setCursor(Qt.PointingHandCursor);btn.setFixedSize(38,38)
+            btn.setText('')
+            btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFixedSize(36,36)
+            btn.setFocusPolicy(Qt.NoFocus)
     for name in ('qt_calendar_monthbutton','qt_calendar_yearbutton'):
         btn=cal.findChild(QToolButton,name)
-        if btn is not None:btn.setCursor(Qt.PointingHandCursor);btn.setMinimumHeight(38)
+        if btn is not None:
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setMinimumHeight(36)
+            btn.setFocusPolicy(Qt.NoFocus)
     edit.setButtonSymbols(QAbstractSpinBox.NoButtons)
-
-class CalendarPopup(QWidget):
-    """Fully custom calendar: no QCalendarWidget, so no native
-    Windows painting, English month names, or red weekend grid can
-    ever leak through. Arabic names in the Arabic UI."""
-    MONTHS_AR=['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر']
-    MONTHS_EN=['January','February','March','April','May','June','July','August','September','October','November','December']
-    DAYS_AR=['سبت','أحد','اثنين','ثلاثاء','أربعاء','خميس','جمعة']  # week starts Saturday
-    DAYS_EN=['Mon','Tue','Wed','Thu','Fri','Sat','Sun']  # week starts Monday
-    def __init__(self,field,ar):
-        super().__init__(field)
-        self.field=field;self.ar=ar
-        self.setWindowFlags(Qt.Popup|Qt.FramelessWindowHint|Qt.NoDropShadowWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setAttribute(Qt.WA_NoSystemBackground)
-        self.setAutoFillBackground(False)
-        self.setLayoutDirection(Qt.RightToLeft if ar else Qt.LeftToRight)
-        self.shown=QDate(field.dateTime().date())
-        root=QVBoxLayout(self)
-        root.setContentsMargins(18,16,18,16);root.setSpacing(10)
-        head=QHBoxLayout();head.setSpacing(8)
-        self.prev=QPushButton('‹');self.next=QPushButton('›')
-        for b in (self.prev,self.next):
-            b.setObjectName('calNav');b.setFixedSize(38,38);b.setCursor(Qt.PointingHandCursor)
-        self.title=QLabel();self.title.setObjectName('calTitle');self.title.setAlignment(Qt.AlignCenter)
-        head.addWidget(self.prev);head.addWidget(self.title,1);head.addWidget(self.next)
-        root.addLayout(head)
-        grid=QGridLayout();grid.setSpacing(3)
-        for col,name in enumerate(self.DAYS_AR if ar else self.DAYS_EN):
-            lab=QLabel(name);lab.setObjectName('calWeekday');lab.setAlignment(Qt.AlignCenter)
-            grid.addWidget(lab,0,col)
-        self.days=[]
-        for i in range(42):
-            b=QPushButton();b.setObjectName('calDay');b.setFixedSize(43,38)
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=False,n=i:self.pick(n))
-            grid.addWidget(b,1+i//7,i%7);self.days.append(b)
-        root.addLayout(grid)
-        trow=QHBoxLayout();trow.setSpacing(8)
-        self.time=QTimeEdit();self.time.setDisplayFormat('HH:mm')
-        self.time.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.time.setAlignment(Qt.AlignCenter);self.time.setLayoutDirection(Qt.LeftToRight)
-        self.time.setObjectName('calTime');self.time.setFixedSize(96,40)
-        self.ok=QPushButton('تم' if ar else 'Done');self.ok.setObjectName('primary')
-        self.ok.setCursor(Qt.PointingHandCursor);self.ok.clicked.connect(self.apply)
-        trow.addWidget(QLabel('الوقت' if ar else 'Time'))
-        trow.addWidget(self.time)
-        trow.addStretch();trow.addWidget(self.ok)
-        root.addLayout(trow)
-        self.prev.clicked.connect(lambda:self.shift(-1))
-        self.next.clicked.connect(lambda:self.shift(1))
-        self.refresh()
-    def shift(self,months):
-        self.shown=self.shown.addMonths(months);self.refresh()
-    def first_cell(self):
-        first=QDate(self.shown.year(),self.shown.month(),1)
-        start=6 if self.ar else 1  # Qt dayOfWeek: Mon=1..Sun=7; ar week starts Sat=6
-        offset=(first.dayOfWeek()-start)%7
-        return first.addDays(-offset)
-    def refresh(self):
-        months=self.MONTHS_AR if self.ar else self.MONTHS_EN
-        self.title.setText(f"{months[self.shown.month()-1]} {self.shown.year()}")
-        start=self.first_cell();sel=self.field.dateTime().date();today=QDate.currentDate()
-        for i,b in enumerate(self.days):
-            date=start.addDays(i)
-            b.setText(str(date.day()))
-            b.setProperty('other',date.month()!=self.shown.month())
-            b.setProperty('selected',date==sel)
-            b.setProperty('today',date==today and date!=sel)
-            b.style().unpolish(b);b.style().polish(b)
-        self.time.setTime(self.field.dateTime().time())
-    def pick(self,n):
-        date=self.first_cell().addDays(n)
-        self.field.setDateTime(QDateTime(date,self.time.time()))
-        self.shown=QDate(date);self.refresh()
-    def apply(self):
-        self.field.setDateTime(QDateTime(self.field.dateTime().date(),
-                                         self.time.time()))
-        self.hide()
-    def paintEvent(self,event):
-        p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
-        p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.fillRect(self.rect(),Qt.transparent)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        p.setPen(QPen(QColor('#1d3a5c' if _dark else '#c7d9ef'),1))
-        p.setBrush(QColor('#0a1a2e' if _dark else '#ffffff'))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5,0.5,-0.5,-0.5),26,26)
-        p.end()
-
-class DateTimeField(QPushButton):
-    """Schedule date/time field with the custom calendar popup.
-    Drop-in for the QDateTimeEdit use in main (dateTime())."""
-    def __init__(self,ar,parent=None):
-        super().__init__(parent)
-        self.ar=ar
-        self._value=QDateTime.currentDateTime()
-        self.setMinimumHeight(46);self.setMinimumWidth(210)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setLayoutDirection(Qt.LeftToRight)
-        self.popup=CalendarPopup(self,ar)
-        self.clicked.connect(self.toggle)
-        self._sync()
-    def dateTime(self):return QDateTime(self._value)
-    def setDateTime(self,value):
-        self._value=QDateTime(value);self._sync()
-    def _sync(self):
-        self.setText(self._value.toString('yyyy-MM-dd HH:mm'))
-    def toggle(self):
-        if self.popup.isVisible():
-            self.popup.hide();return
-        self.popup.shown=QDate(self._value.date());self.popup.refresh()
-        self.popup.adjustSize()
-        pos=self.mapToGlobal(QPoint(0,self.height()+6))
-        self.popup.move(pos);self.popup.show();self.popup.raise_()
-    def paintEvent(self,event):
-        p=QPainter(self);p.setRenderHint(QPainter.Antialiasing)
-        dark=_dark
-        accent=QColor('#6db3ff' if dark else '#0f63d6')
-        border=QColor('#1d3a5c' if dark else '#c7d9ef')
-        active=self.underMouse() or self.hasFocus() or self.popup.isVisible()
-        p.setPen(QPen(accent if active else border,1.5 if active else 1))
-        p.setBrush(QColor('#12325c' if dark else '#dbeafe') if active else QColor('#061222' if dark else '#f2f7fd'))
-        r=self.height()/2
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(1,1,-1,-1),r,r)
-        p.setFont(self.font());p.setPen(self.palette().color(QPalette.Text))
-        p.drawText(self.rect().adjusted(18,0,-48,0),Qt.AlignAbsolute|Qt.AlignLeft|Qt.AlignVCenter,'\u200e'+self.text()+'\u200e')
-        x=self.width()-24;y=self.height()/2
-        p.setPen(QPen(accent,2,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
-        p.drawPolyline(QPolygonF([QPointF(x-5,y-2.5),QPointF(x,y+2.5),QPointF(x+5,y-2.5)]))
-        p.end()
+    edit.setAttribute(Qt.WA_StyledBackground, True)
+    chrome=CalendarChrome(edit)
+    edit._calendar_chrome=chrome
+    badge=DateChevron(edit)
+    edit._date_chevron=badge
+    def place():
+        badge.move(edit.width()-badge.width()-10, (edit.height()-badge.height())//2)
+        badge.raise_()
+    edit._place_chevron=place
+    class _Place(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() in (QEvent.Resize, QEvent.Show, QEvent.LayoutDirectionChange):
+                place()
+            return False
+    placer=_Place(edit)
+    edit._chevron_placer=placer
+    edit.installEventFilter(placer)
+    place()
+    badge.show()
+    chrome._refresh_arrows()
 
 class JobRow(QStyledItemDelegate):
     # Queue/history rows as rounded cards, not square grid cells.
@@ -742,14 +782,7 @@ def typography(app,root,ar):
     try:font.setFeature(QFont.Tag('tnum'),1)  # tabular figures: speeds/percents don't jitter
     except Exception:pass
     app.setFont(font)
-    # Force Fusion explicitly, before any window exists. On Windows the
-    # default windowsvista style overrides QSS radii/indicators and
-    # paints calendar/checkbox parts natively, which made the whole
-    # Dynamic-Island look silently disappear on the user's machine
-    # while Linux offscreen screenshots looked correct.
-    fusion=QStyleFactory.create('Fusion')
-    if fusion is not None:app.setStyle(fusion)
-    else:app.setStyle('Fusion')
+    app.setStyle('Fusion')
 
 def shadow(widget,blur=26,dy=7,alpha=42):
     # Static soft shadow only (no blur effect on moving/large surfaces).
@@ -823,6 +856,10 @@ def paint(win,ar):
         accent,primary,hover='#0b53b8','#0f63d6','#0a469b'
         head='#07182e'
     island_fg,island_muted='#f2f8ff','#9db8d4'
+    if dark:
+        cal_head,cal_head_fg,cal_head_hover='#0d2440','#eaf3ff','rgba(109,179,255,0.18)'
+    else:
+        cal_head,cal_head_fg,cal_head_hover='#e7f1fc','#10243e','rgba(15,99,214,0.12)'
     suffix='-dark' if dark else ''
     assets=str(_root/'assets').replace('\\','/') if _root else 'assets'
     up_arrow=f'{assets}/arrow-up{suffix}.svg'
@@ -839,7 +876,7 @@ def paint(win,ar):
         if view is not None:
             view.setPalette(pal);view.viewport().setPalette(pal)
             view.viewport().setAutoFillBackground(False)
-    sheet=f"""
+    win.setStyleSheet(f"""
         QMainWindow {{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {bg1},stop:0.55 {bg2},stop:1 {bg1})}}
         QStatusBar {{background:transparent;color:{muted};font-size:14px}}
         QStatusBar QLabel {{color:{muted};font-size:14px}}
@@ -901,15 +938,15 @@ def paint(win,ar):
         QPushButton#nav:focus {{border:2px solid {accent}}}
         QCheckBox {{color:{fg};background:transparent;border:none;outline:none;padding:0}}
         QDateTimeEdit {{border-radius:23px;padding:8px 52px 8px 16px;min-height:28px}}
-        QDateTimeEdit::drop-down {{subcontrol-origin:border;subcontrol-position:center right;width:42px;background:{tint};border:none;border-top-right-radius:22px;border-bottom-right-radius:22px}}
-        QDateTimeEdit::drop-down:hover {{background:{primary}}}
-        QDateTimeEdit::down-arrow {{image:url({down_arrow});width:15px;height:15px}}
-        QCalendarWidget {{background:{card};color:{fg};border:1px solid {line};border-radius:26px;padding:10px}}
+        QDateTimeEdit::drop-down {{subcontrol-origin:border;subcontrol-position:center right;width:42px;background:transparent;border:none;}}
+        QDateTimeEdit::drop-down:hover {{background:transparent}}
+        QDateTimeEdit::down-arrow {{image:none;width:0px;height:0px}}
+        QCalendarWidget {{background:transparent;color:{fg};border:none;border-radius:22px;padding:8px}}
         QCalendarWidget QWidget {{background:transparent;color:{fg};alternate-background-color:transparent}}
-        QCalendarWidget QWidget#qt_calendar_navigationbar {{background:{head};border-radius:22px;padding:4px}}
+        QCalendarWidget QWidget#qt_calendar_navigationbar {{background:{cal_head};border:none;border-top-left-radius:18px;border-top-right-radius:18px;padding:4px}}
         QCalendarWidget QAbstractItemView {{background:transparent;color:{fg};border:none;outline:none;selection-background-color:transparent;selection-color:{fg}}}
-        QCalendarWidget QToolButton {{background:transparent;color:{island_fg};border:none;padding:6px 10px;border-radius:18px;font-weight:650;font-size:16px}}
-        QCalendarWidget QToolButton:hover {{background:rgba(255,255,255,0.14);color:white}}
+        QCalendarWidget QToolButton {{background:transparent;color:{cal_head_fg};border:none;padding:6px 10px;border-radius:16px;font-weight:650;font-size:16px}}
+        QCalendarWidget QToolButton:hover {{background:{cal_head_hover};color:{cal_head_fg}}}
         QCalendarWidget QToolButton#qt_calendar_prevmonth,QCalendarWidget QToolButton#qt_calendar_nextmonth {{font-size:24px;font-weight:400;padding:0}}
         QCalendarWidget QSpinBox {{background:{tint};color:{fg};border:none;border-radius:14px;padding:4px 8px}}
         QCalendarWidget QMenu {{background:{island};color:{island_fg};border-radius:18px;padding:6px}}
@@ -938,22 +975,7 @@ def paint(win,ar):
         QScrollBar::handle:horizontal {{background:{line};border-radius:5px;min-width:36px}}
         QScrollBar::add-line,QScrollBar::sub-line {{width:0;height:0}}
         QScrollBar::add-page,QScrollBar::sub-page {{background:transparent}}
-        QPushButton#calDay {{background:transparent;border:none;border-radius:19px;padding:0;min-height:38px;font-size:15.5px;font-weight:550}}
-        QPushButton#calDay:hover {{background:{tint}}}
-        QPushButton#calDay[other="true"] {{color:{muted}}}
-        QPushButton#calDay[selected="true"] {{background:{primary};color:white;font-weight:700}}
-        QPushButton#calDay[today="true"] {{border:1.6px solid {accent}}}
-        QPushButton#calNav {{background:{tint};border:none;border-radius:19px;padding:0;min-height:38px;font-size:22px;font-weight:600}}
-        QLabel#calTitle {{font-weight:700;font-size:17px}}
-        QLabel#calWeekday {{color:{muted};font-weight:650;font-size:12.5px}}
-        QTimeEdit#calTime {{padding:4px 2px;border-radius:20px;font-size:16px;font-weight:650}}
-    """
-    # App-level, not window-level: popups (calendar, menus, dialogs)
-    # are separate top-level windows on Windows and never inherited a
-    # stylesheet set only on the main window.
-    app=QApplication.instance()
-    if app is not None:app.setStyleSheet(sheet)
-    win.setStyleSheet(sheet)
+    """)
     panel=win.findChild(QFrame,'panel')
     if panel is not None:shadow(panel,blur=34,dy=10,alpha=70)
     for b in win.findChildren(QPushButton):

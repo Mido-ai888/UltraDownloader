@@ -43,6 +43,32 @@ def identity(url,playlist=False):
     keep=[(k,v) for k,v in parse_qsl(p.query) if not k.startswith('utm_') and k not in ('fbclid','igsh','igshid','si','feature','sender_device','is_from_webapp','s','t')]
     query=('?'+urlencode(keep)) if keep else ''
     return f'{p.scheme}://{host}{p.path.rstrip("/") or "/"}{query}'
+def is_playlist_url(u):
+    """True only for dedicated playlist/collection pages.
+    A normal watch link that merely carries &list= stays a single video
+    unless the user turns the Playlist switch on."""
+    try:p=urlsplit(u)
+    except ValueError:return False
+    host=(p.hostname or '').lower()
+    path=p.path.rstrip('/')
+    if _host_is(host,'youtube.com'):
+        if path=='/playlist' and parse_qs(p.query).get('list',[''])[0]:return True
+        if re.fullmatch(r'/(?:@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)(?:/(?:videos|shorts|streams|live|playlists|podcasts|featured))?',path):return True
+        return False
+    if _host_is(host,'tiktok.com') and re.fullmatch(r'/@[^/]+(?:/(?:playlist|collection)/[^/]+)?',path):return True
+    if _host_is(host,'vimeo.com') and re.match(r'/(?:showcase|album)/\d+',path):return True
+    if _host_is(host,'soundcloud.com') and re.fullmatch(r'/[^/]+/sets/[^/]+',path):return True
+    return False
+def playlist_archive(u,o):
+    key=hashlib.sha256(identity(u,True).encode()).hexdigest()[:16]
+    folder=DATA/'archives'
+    folder.mkdir(parents=True,exist_ok=True)
+    return folder/(key+'.txt')
+def playlist_counter(line):
+    """'[download] Downloading item 14 of 120' -> (14, 120)."""
+    m=re.search(r'Downloading (?:item|video)\s+(\d+)\s+of\s+(\d+)',str(line))
+    if not m:m=re.fullmatch(r'PL\s+(\d+)\s*/\s*(\d+)',str(line).strip())
+    return (int(m.group(1)),int(m.group(2))) if m else None
 def check_folder(folder):
     path=Path(folder).expanduser()
     if path.exists() and not path.is_dir():raise OSError('Permission denied: save path is not a folder')
@@ -73,13 +99,13 @@ def normalize_job(raw,now=None):
     except (TypeError,ValueError):return None
     if not isinstance(job,dict) or not isinstance(job.get('url'),str) or not valid(job['url']):return None
     opts=job.get('opts') if isinstance(job.get('opts'),dict) else {}
-    defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MKV',height=0,subs=False,thumb=False,all=False,items='',clip='',cookies='',insecure=False)
+    defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MP4',height=0,subs=False,thumb=False,all=False,items='',clip='',cookies='',insecure=False)
     defaults.update({k:v for k,v in opts.items() if k in defaults})
     defaults['dir']=str(defaults['dir']) if isinstance(defaults['dir'],str) and defaults['dir'].strip() else str(Path.home()/'Downloads'/'Ultra')
     defaults['group']=safe_int(defaults['group'],1,0,2)
     defaults['rate']=safe_int(defaults['rate'],0,0,999999)
     defaults['height']=safe_int(defaults['height'],0,0,4320)
-    if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos'):defaults['fmt']='MKV'
+    if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos'):defaults['fmt']='MP4'
     for key in ('subs','thumb','all','insecure'):defaults[key]=bool(defaults[key])
     defaults['items']=str(defaults['items'] or '')
     if not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?(?:,[1-9]\d*(?:-[1-9]\d*)?)*',defaults['items']):defaults['items']=''
@@ -172,7 +198,13 @@ def site_host(u):
     return host=='fb.watch' or host.endswith(('.tiktok.com','.facebook.com','.instagram.com','.twitter.com')) or host in ('tiktok.com','facebook.com','instagram.com','x.com','www.x.com','twitter.com')
 def site_args(u,variant=0,cookies=''):
     args=[]
-    if site_host(u):
+    if not site_host(u):
+        if variant in (3,4):
+            args+=['--impersonate','chrome']
+        if variant==4 and not cookies:
+            origin='https://'+(urlsplit(u).hostname or '')+'/'
+            args+=['--add-headers','User-Agent:'+CHROME_UA,'--add-headers','Referer:'+origin]
+    elif site_host(u):
         if variant==1 and not cookies:
             # TikTok/X WAF workaround: recent desktop Chrome UA + Referer.
             # Skipped with cookies: a logged-in session is tied to the exact
@@ -190,9 +222,13 @@ def host_is_tiktok(u):
     host=(urlsplit(u).hostname or '').lower()
     return host=='tiktok.com' or host.endswith('.tiktok.com')
 def download_variants(u,cookies=''):
+    # Variant 0 is always the normal request, so ordinary sites are not
+    # slowed down. Later variants run only after a block/403-like error:
+    #   social sites: 1 = desktop Chrome UA + Referer, 2 = plain
+    #   any other site: 3 = impersonate Chrome, 4 = impersonate + UA/Referer
     if host_is_tiktok(u):return [0,2] if cookies else [0,1,2]
     if site_host(u):return [0] if cookies else [0,1]
-    return [0]
+    return [0,3] if cookies else [0,3,4]
 def output_key(u,o):
     return hashlib.sha256(identity(u,o['all']).encode()).hexdigest()[:10]
 def variant_label(o):
@@ -206,7 +242,7 @@ def existing_outputs(destination,u,o):
     tag='['+variant_label(o)+' '+output_key(u,o)+']'
     found=[]
     scanned=0
-    patterns=['*'+output_key(u,o)+'*','*/*'+output_key(u,o)+'*']
+    patterns=['*'+output_key(u,o)+'*','*/*'+output_key(u,o)+'*','*/*/*'+output_key(u,o)+'*']
     candidates=[]
     for pattern in patterns:
         try:candidates.extend(root.glob(pattern))
@@ -230,7 +266,12 @@ def command(u,o,variant=0):
     folder=['','%(extractor_key)s/','%(channel,uploader|Other).40s/'][o['group']]
     fmt=o['fmt']
     suffix=' ['+variant_label(o)+' '+output_key(u,o)+']'
-    a+=['-P',o['dir'],'-o',folder+'%(title).70s [%(id).24s]'+suffix+'.%(ext)s',
+    if o['all']:
+        # Playlist: own folder named after the playlist, zero-padded order.
+        template=folder+'%(playlist_title|playlist|Playlist).60s/%(playlist_index)03d - %(title).70s [%(id).24s]'+suffix+'.%(ext)s'
+    else:
+        template=folder+'%(title).70s [%(id).24s]'+suffix+'.%(ext)s'
+    a+=['-P',o['dir'],'-o',template,
         '--retry-sleep','http:exp=1:15','--retry-sleep','fragment:exp=1:12','--progress-delta','0.5']
     if fmt in ('MP3','WAV'):a+=['-f','ba/b','-S','abr,asr','-x','--audio-format',fmt.lower(),'--audio-quality','0']
     else:
@@ -241,7 +282,7 @@ def command(u,o,variant=0):
         # heights are not waved through the cap.
         f='bv*'+filt+'+ba/b'+filt+'/bv'+filt
         if h:f+='/bv*+ba/b/bv'
-        if fmt=='MP4':
+        if fmt=='MP4' and host_is_tiktok(u):
             # Prefer H.264 + AAC inside MP4 so the file plays in Telegram
             # and on iPhone; fall back to any MP4, then to any container
             # remuxed to MP4, rather than failing.
@@ -255,10 +296,18 @@ def command(u,o,variant=0):
             # Everywhere else (YouTube above all) separate first:
             # combined MP4 there is capped at low quality, so picking
             # it first would silently drop the chosen quality.
-            f=(combined+'/'+separate if host_is_tiktok(u) else separate+'/'+combined)+'/b[ext=mp4]'+filt+'/'+f
+            f=combined+'/'+separate+'/b[ext=mp4]'+filt+'/'+f
+        elif fmt=='MP4':
+            # Highest real resolution/fps/HDR/bitrate first (YouTube 4K,
+            # 2K, HDR included). The old selector put H.264 first, and
+            # YouTube only serves H.264 up to 1080p, so "Best" silently
+            # capped 4K/2K videos. MP4/H.264/AAC is now only a tie-breaker
+            # between formats of the same quality (see sort below).
+            pass
         if fmt=='WEBM':
             f='bv[ext=webm]'+filt+'+ba[ext=webm]/b[ext=webm]'+filt+'/bv[ext=webm]'+filt+'/'+f
         sort='res,fps,hdr,br' if not h else f'height~{h},fps,hdr,br'
+        if fmt=='MP4' and not host_is_tiktok(u):sort+=',ext:mp4:m4a,vcodec:h264,acodec:aac'
         a+=['-f',f,'-S',sort,'--merge-output-format',fmt.lower()]
         # WEBM from an MP4-only source needs a real recode; remuxing
         # H.264 into WebM is invalid and would fail after downloading.
@@ -271,7 +320,15 @@ def command(u,o,variant=0):
     if o['items']:a+=['-I',o['items']]
     if o['clip']:a+=['--download-sections','*'+o['clip']]
     if o['rate']:a+=['-r',str(o['rate'])+'K']
-    return a+(['--yes-playlist','--ignore-errors'] if o['all'] else ['--no-playlist'])+['--',u]
+    if o['all']:
+        # Resume a large playlist without re-downloading finished items.
+        try:a+=['--download-archive',str(playlist_archive(u,o))]
+        except OSError:pass
+        # --print implies quiet, so the usual 'Downloading item X of Y' line
+        # never appears; print the playlist position explicitly instead.
+        a+=['--print','before_dl:PL %(playlist_index)s / %(n_entries,playlist_count)s']
+        return a+['--yes-playlist','--ignore-errors','--',u]
+    return a+['--no-playlist','--',u]
 def launch(args):
     try:
         return subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,encoding='utf8',errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),env=dict(os.environ,PATH=str(BIN)+os.pathsep+os.environ.get('PATH','')))
