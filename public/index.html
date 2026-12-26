@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f63d6" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Ultra" />
+    <meta name="description" content="Ultra Downloader — الصق الرابط واحفظ الفيديو أو الصوت أو صورة الغلاف." />
+    <title>Ultra Downloader</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="bg" aria-hidden="true"></div>
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icons/icon-192.png" alt="" width="36" height="36" />
+        <div>
+          <strong id="brandName">Ultra Downloader</strong>
+          <span id="brandTag">الصق الرابط واحفظه بسهولة</span>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="pill ghost" id="langBtn" aria-label="Language">EN</button>
+        <button type="button" class="icon-btn" id="themeBtn" aria-label="Theme">◐</button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hint card hidden" id="installHint">
+        <div>
+          <strong id="installTitle">أضف التطبيق إلى الشاشة الرئيسية</strong>
+          <p id="installBody">من Safari: مشاركة ← إضافة إلى الشاشة الرئيسية. من Chrome: القائمة ← تثبيت التطبيق.</p>
+        </div>
+        <button type="button" class="pill ghost" id="installDismiss">حسنًا</button>
+      </section>
+
+      <section class="card composer">
+        <label class="field-label" for="urlInput" id="urlLabel">الرابط</label>
+        <div class="url-row">
+          <input id="urlInput" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ألصق الرابط هنا" />
+          <button type="button" class="primary paste-btn" id="pasteBtn">لصق</button>
+        </div>
+        <p class="muted status-line hidden" id="inspectStatus">جاري عرض الرابط…</p>
+      </section>
+
+      <section class="card preview hidden" id="previewCard">
+        <div class="preview-media" id="previewMedia">
+          <img id="previewThumb" alt="" />
+          <span class="badge" id="platformBadge">YouTube</span>
+          <span class="duration" id="durationBadge"></span>
+        </div>
+        <div class="preview-body">
+          <h1 id="previewTitle"></h1>
+          <p class="muted hidden" id="previewMeta"></p>
+          <button type="button" class="text-btn hidden" id="openPlaylistBtn">عرض قائمة التشغيل</button>
+        </div>
+
+        <div class="mode-row" role="tablist">
+          <button type="button" class="mode active" data-mode="video" id="modeVideo">فيديو (MP4)</button>
+          <button type="button" class="mode" data-mode="audio" id="modeAudio">صوت (MP3)</button>
+          <button type="button" class="mode" data-mode="thumbnail" id="modeThumb">صورة الغلاف (JPG)</button>
+        </div>
+
+        <div id="qualityBlock">
+          <div class="chip-row" id="qualityRow"></div>
+        </div>
+
+        <button type="button" class="primary wide download-btn" id="downloadBtn">تحميل</button>
+      </section>
+
+      <section class="card progress hidden" id="progressCard">
+        <div class="progress-head">
+          <strong id="progressTitle">جاري التحميل</strong>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="bar"><i id="progressBar"></i></div>
+        <div class="save-actions hidden" id="saveActions">
+          <button type="button" class="primary wide hidden" id="photosBtn">حفظ في الصور</button>
+          <p class="save-hint hidden" id="photosHint">اختر «حفظ الفيديو» من القائمة للحفظ في الصور مباشرة</p>
+          <button type="button" class="secondary wide" id="filesBtn">حفظ كملف</button>
+        </div>
+      </section>
+
+      <section class="card hidden" id="playlistCard">
+        <div class="playlist-head">
+          <div>
+            <h2 id="playlistTitle">قائمة التشغيل</h2>
+            <p class="muted" id="playlistMeta"></p>
+          </div>
+        </div>
+        <input id="playlistSearch" type="search" placeholder="بحث" />
+        <div class="playlist-tools">
+          <button type="button" class="pill" id="selectAllBtn">تحديد الكل</button>
+          <button type="button" class="pill ghost" id="selectNoneBtn">إلغاء التحديد</button>
+        </div>
+        <div class="playlist-list" id="playlistList"></div>
+        <button type="button" class="primary wide" id="playlistDownloadBtn">تحميل المحدد</button>
+      </section>
+
+      <section class="card history">
+        <div class="history-head">
+          <h2 id="historyTitle">التحميلات الأخيرة</h2>
+          <button type="button" class="text-btn" id="clearHistoryBtn">مسح</button>
+        </div>
+        <div id="historyList" class="history-list"></div>
+        <p class="muted empty hidden" id="historyEmpty">لا توجد تحميلات بعد.</p>
+      </section>
+    </main>
+
+    <div class="toast hidden" id="toast" role="status"></div>
+    <script src="/app.js?v=7"></script>
+  </body>
+</html>

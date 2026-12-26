@@ -1,0 +1,9 @@
+node_modules
+data
+bin
+.tmp
+*.log
+.DS_Store
+.env
+.env.*
+.git
