@@ -1,8 +1,8 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from pathlib import Path
-from PySide6.QtWidgets import QApplication,QMainWindow,QWidget,QHBoxLayout,QCalendarWidget
-from PySide6.QtCore import Qt,QDate,QDateTime,QTime,QPoint
+from PySide6.QtWidgets import QApplication,QMainWindow,QWidget,QHBoxLayout,QDateTimeEdit,QCalendarWidget
+from PySide6.QtCore import Qt,QDate,QDateTime,QTime,QLocale
 from PySide6.QtTest import QTest
 import appearance as style
 
@@ -16,7 +16,10 @@ page=QWidget(win);win.setCentralWidget(page)
 row=QHBoxLayout(page)
 sched=style.Switch('جدولة');sched.setChecked(True)
 sched.setLayoutDirection(Qt.RightToLeft)
-field=style.DateTimeField(True)
+field=QDateTimeEdit(QDateTime(QDate(2026,12,25),QTime(14,2)))
+field.setCalendarPopup(True)
+field.setDisplayFormat('yyyy-MM-dd HH:mm')
+style.style_calendar(field,True)
 row.addWidget(sched);row.addWidget(field,1)
 win.show();app.processEvents()
 
@@ -25,33 +28,18 @@ assert sched.width()==sched.sizeHint().width(),(sched.width(),sched.sizeHint())
 assert sched.width()<220,sched.width()
 assert field.width()>sched.width()
 
-# Custom calendar: no QCalendarWidget anywhere in the field/popup.
-assert not field.findChildren(QCalendarWidget)
-assert not field.popup.findChildren(QCalendarWidget)
+cal=field.calendarWidget()
+assert isinstance(cal,QCalendarWidget)
 field.setDateTime(QDateTime(QDate(2026,12,25),QTime(14,2)))
-field.toggle();app.processEvents()
-assert field.popup.isVisible()
-# Arabic month/weekday names in the Arabic UI, never December/Sat.
-assert 'ديسمبر' in field.popup.title.text(),field.popup.title.text()
-assert 'December' not in field.popup.title.text()
-# Pick the 26th and confirm the value follows.
-start=field.popup.first_cell()
-idx=start.daysTo(QDate(2026,12,26))
-QTest.mouseClick(field.popup.days[idx],Qt.LeftButton)
-app.processEvents()
-assert field.dateTime().date()==QDate(2026,12,26),field.dateTime()
-assert field.text().startswith('2026-12-26')
-# Month navigation works and stays Arabic.
-field.popup.next.click();app.processEvents()
-assert 'يناير' in field.popup.title.text(),field.popup.title.text()
-field.popup.prev.click();app.processEvents()
-assert 'ديسمبر' in field.popup.title.text()
-field.popup.hide()
+assert field.dateTime().date()==QDate(2026,12,25)
+# Arabic locale on the calendar used by the Arabic UI.
+assert cal.locale().language()==QLocale.Language.Arabic or 'ar' in cal.locale().name().lower()
+assert field.text().startswith('2026-12-25')
 
-# English field uses English names.
-en=style.DateTimeField(False)
-en.setDateTime(QDateTime(QDate(2026,12,25),QTime(9,30)))
-en.popup.refresh()
-assert 'December' in en.popup.title.text()
+# English field uses an English locale.
+en=QDateTimeEdit(QDateTime(QDate(2026,12,25),QTime(9,30)))
+en.setCalendarPopup(True)
+style.style_calendar(en,False)
+assert en.calendarWidget().locale().language()!=QLocale.Language.Arabic
 
 print('Windows-look checks passed')

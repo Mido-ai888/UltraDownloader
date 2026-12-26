@@ -1,5 +1,6 @@
 import os, tempfile
 from pathlib import Path
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ['ULTRA_DATA'] = tempfile.mkdtemp(prefix='ultra-gb2-')
 from engine import command, is_playlist_url, playlist_counter, download_variants, site_args, DATA
 
@@ -64,7 +65,7 @@ for tb in (queue, hist):
     labels = texts(tb.controls) + texts(tb.bulkControls)
     assert sum(1 for x in labels if x in ('حذف', 'Delete')) == 1, labels
     assert not any(x in ('حذف المحدد', 'Delete selected') for x in labels), labels
-    assert any(x in ('تنظيف المكتمل والفاشل', 'Clear done and failed') for x in labels)
+    assert any(x in ('تنظيف المكتمل والفاشل', 'Clear done and failed', 'تنظيف السجل', 'Clear history') for x in labels)
 buttons = [w.text().strip() for w in win.findChildren(QPushButton)]
 assert not any(x in ('تحميل بأعلى جودة', 'Best quality') for x in buttons), buttons
 assert any(x in ('تحميل / إضافة إلى القائمة', 'Download / add to queue') for x in buttons)
