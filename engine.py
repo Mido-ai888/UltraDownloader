@@ -59,6 +59,46 @@ def is_playlist_url(u):
     if _host_is(host,'vimeo.com') and re.match(r'/(?:showcase|album)/\d+',path):return True
     if _host_is(host,'soundcloud.com') and re.fullmatch(r'/[^/]+/sets/[^/]+',path):return True
     return False
+def parse_timestamp(text):
+    """'01:20' / '1:20' / '00:01:20' -> '00:01:20', or '' if invalid."""
+    text=str(text or '').strip()
+    if re.fullmatch(r'\d{1,2}:[0-5]\d',text):
+        minutes,seconds=text.split(':')
+        return f'00:{int(minutes):02d}:{seconds}'
+    if re.fullmatch(r'\d{1,2}:[0-5]\d:[0-5]\d',text):
+        hours,minutes,seconds=text.split(':')
+        return f'{int(hours):02d}:{minutes}:{seconds}'
+    return ''
+def normalize_clip(clip):
+    """Accept start-end as MM:SS or HH:MM:SS; store HH:MM:SS-HH:MM:SS."""
+    clip=str(clip or '').strip().replace('–','-').replace('—','-')
+    if not clip:return ''
+    if '-' not in clip:return ''
+    start,end=clip.split('-',1)
+    start,end=parse_timestamp(start),parse_timestamp(end)
+    if not start or not end or start>=end:return ''
+    return start+'-'+end
+def clip_from_fields(start,end):
+    start,end=str(start or '').strip(),str(end or '').strip()
+    if not start and not end:return ''
+    return normalize_clip((start or '00:00')+'-'+(end or ''))
+def is_channel_url(u):
+    """YouTube/TikTok channel pages, not a single video or a named playlist."""
+    try:p=urlsplit(u)
+    except ValueError:return False
+    host=(p.hostname or '').lower()
+    path=p.path.rstrip('/')
+    if _host_is(host,'youtube.com'):
+        return bool(re.fullmatch(r'/(?:@[^/]+|channel/[^/]+|c/[^/]+|user/[^/]+)(?:/(?:videos|shorts|streams|live|playlists|podcasts|featured))?',path))
+    if _host_is(host,'tiktok.com'):
+        return bool(re.fullmatch(r'/@[^/]+',path))
+    return False
+def job_file_missing(job):
+    if not isinstance(job,dict) or job.get('state')!=3:return False
+    path=str(job.get('file') or '')
+    if not path:return True
+    try:return not Path(path).is_file()
+    except OSError:return True
 def playlist_archive(u,o):
     key=hashlib.sha256(identity(u,True).encode()).hexdigest()[:16]
     folder=DATA/'archives'
@@ -90,7 +130,7 @@ def checked_output(file,destination,fmt):
     path=(path if path.is_absolute() else root/path).resolve()
     try:path.relative_to(root)
     except ValueError:raise ValueError('Output outside destination: '+str(path)) from None
-    expected=IMAGE_EXTENSIONS if fmt=='Photos' else ({'.mp3','.wav','.m4a','.opus','.ogg','.flac'} if fmt in ('MP3','WAV') else {'.mkv','.mp4','.webm','.mov','.avi','.m4v','.ts'})
+    expected=IMAGE_EXTENSIONS if fmt in ('Photos','Thumb') else ({'.mp3','.wav','.m4a','.opus','.ogg','.flac'} if fmt in ('MP3','WAV') else {'.mkv','.mp4','.webm', '.mov','.avi','.m4v','.ts'})
     if path.suffix.lower() not in expected:raise ValueError('Unexpected output format: '+path.suffix)
     if not path.is_file() or not path.stat().st_size:raise ValueError('Empty or missing output')
     return str(path)
@@ -99,19 +139,26 @@ def normalize_job(raw,now=None):
     except (TypeError,ValueError):return None
     if not isinstance(job,dict) or not isinstance(job.get('url'),str) or not valid(job['url']):return None
     opts=job.get('opts') if isinstance(job.get('opts'),dict) else {}
-    defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MP4',height=0,subs=False,thumb=False,all=False,items='',clip='',cookies='',insecure=False)
+    defaults=dict(dir=str(Path.home()/'Downloads'/'Ultra'),group=1,rate=0,fmt='MP4',height=0,subs=False,thumb=False,all=False,items='',clip='',cookies='',insecure=False,subsLang='',cookiesFile='',channel=False,channelLimit=10,thumbOnly=False,embedSubs=True)
     defaults.update({k:v for k,v in opts.items() if k in defaults})
     defaults['dir']=str(defaults['dir']) if isinstance(defaults['dir'],str) and defaults['dir'].strip() else str(Path.home()/'Downloads'/'Ultra')
     defaults['group']=safe_int(defaults['group'],1,0,2)
     defaults['rate']=safe_int(defaults['rate'],0,0,999999)
     defaults['height']=safe_int(defaults['height'],0,0,4320)
-    if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos'):defaults['fmt']='MP4'
-    for key in ('subs','thumb','all','insecure'):defaults[key]=bool(defaults[key])
+    defaults['channelLimit']=safe_int(defaults['channelLimit'],10,1,500)
+    if defaults['fmt'] not in ('MKV','MP4','WEBM','MP3','WAV','Photos','Thumb'):defaults['fmt']='MP4'
+    for key in ('thumb','all','insecure','channel','thumbOnly','embedSubs'):defaults[key]=bool(defaults[key])
+    defaults['subs']=bool(defaults['subs'])
+    lang=str(defaults.get('subsLang') or '')
+    if lang not in ('','none','ar','en','both'):lang='both' if defaults['subs'] else ''
+    if defaults['subs'] and not lang:lang='both'
+    if lang=='none':defaults['subs']=False;lang=''
+    defaults['subsLang']=lang
     defaults['items']=str(defaults['items'] or '')
     if not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?(?:,[1-9]\d*(?:-[1-9]\d*)?)*',defaults['items']):defaults['items']=''
-    defaults['clip']=str(defaults['clip'] or '')
-    if not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',defaults['clip']) or defaults['clip'][:8]>=defaults['clip'][9:]:defaults['clip']=''
+    defaults['clip']=normalize_clip(defaults.get('clip'))
     if defaults['cookies'] not in ('','chrome','edge','firefox'):defaults['cookies']=''
+    defaults['cookiesFile']=str(defaults.get('cookiesFile') or '')
     state=safe_int(job.get('state'),4,0,4)
     if state==1:state=0
     try:at=float(job.get('at'))
@@ -125,12 +172,9 @@ def verify_media(file,fmt):
     if not path.is_file() or not path.stat().st_size:raise ValueError('Empty or missing output')
     allowed={'.mp3','.wav','.m4a','.opus','.ogg','.flac'} if fmt in ('MP3','WAV') else {'.mkv','.mp4','.webm','.mov','.avi','.m4v','.ts'}
     if path.suffix.lower() not in allowed:raise ValueError('Unexpected output format: '+path.suffix)
-    probe=BIN/'ffprobe.exe'
+    probe=tool_path('ffprobe')
     if not probe.is_file():
-        import shutil as _sh
-        found=_sh.which('ffprobe')
-        if not found:raise ValueError('ffmpeg is not installed: ffprobe missing from bin')
-        probe=Path(found)
+        raise ValueError('ffmpeg is not installed: ffprobe missing from bin')
     try:
         result=subprocess.run([str(probe),'-v','error','-show_entries','stream=codec_type,codec_name:stream_disposition=attached_pic:format=duration','-of','json',str(path)],capture_output=True,encoding='utf8',errors='replace',timeout=45,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     except subprocess.TimeoutExpired:raise ValueError('Unreadable media: ffprobe timed out') from None
@@ -178,8 +222,20 @@ def failure(msg,ar=True):
             if code and code.group(1) not in summary:summary+=f" (HTTP {code.group(1)})"
             return summary,retry
     return ('تعذّر التحميل. افتح «تفاصيل» لعرض خطأ yt-dlp الحقيقي، وحدّث yt-dlp من الإعدادات لو استمر.' if ar else 'Download failed. Open Details for the real yt-dlp error, and update yt-dlp in Settings if it persists.'),False
+def tool_path(name):
+    win=BIN/f'{name}.exe'
+    if win.is_file():return win
+    found=shutil.which(name)
+    return Path(found) if found else win
+def ffmpeg_location():
+    ffmpeg=tool_path('ffmpeg')
+    return str(ffmpeg.parent if ffmpeg.is_file() else BIN)
 def base():
-    return [str(BIN/'yt-dlp.exe'),'--ignore-config','--no-color','--encoding','utf-8','--ffmpeg-location',str(BIN),'--js-runtimes','deno:'+str(BIN/'deno.exe'),'--socket-timeout','30','--retries','4','--fragment-retries','5']
+    deno=BIN/'deno.exe'
+    if not deno.is_file():
+        found=shutil.which('deno')
+        deno=Path(found) if found else deno
+    return [str(tool_path('yt-dlp')),'--ignore-config','--no-color','--encoding','utf-8','--ffmpeg-location',ffmpeg_location(),'--js-runtimes','deno:'+str(deno),'--socket-timeout','30','--retries','4','--fragment-retries','5']
 def speed_args(u):
     # Speed only, never quality: parallel fragments and HTTP chunking
     # change how bytes arrive, not which format is chosen. YouTube
@@ -218,6 +274,15 @@ def site_args(u,variant=0,cookies=''):
     if cookies in ('chrome','edge','firefox'):
         args+=['--cookies-from-browser',cookies]
     return args
+def cookie_args(o):
+    cookies=o.get('cookies','') if isinstance(o,dict) else ''
+    path=str((o or {}).get('cookiesFile') or '') if isinstance(o,dict) else ''
+    args=[]
+    if cookies in ('chrome','edge','firefox'):
+        args+=['--cookies-from-browser',cookies]
+    elif path and Path(path).is_file():
+        args+=['--cookies',path]
+    return args
 def host_is_tiktok(u):
     host=(urlsplit(u).hostname or '').lower()
     return host=='tiktok.com' or host.endswith('.tiktok.com')
@@ -254,7 +319,7 @@ def existing_outputs(destination,u,o):
         if tag not in name:continue
         if re.search(r'\.f\d+\.|\.temp\.|\.part$|\.ytdl$',name,re.I):continue
         if not candidate.is_file():continue
-        try:found.append(checked_output(candidate,root,o['fmt']))
+        try:found.append(checked_output(candidate,root,'Thumb' if o.get('thumbOnly') or o.get('fmt')=='Thumb' else o['fmt']))
         except Exception:continue
     return found
 def error_lines(logs):
@@ -266,7 +331,10 @@ def command(u,o,variant=0):
     folder=['','%(extractor_key)s/','%(channel,uploader|Other).40s/'][o['group']]
     fmt=o['fmt']
     suffix=' ['+variant_label(o)+' '+output_key(u,o)+']'
-    if o['all']:
+    if o.get('channel'):
+        folder='%(channel,uploader|Channel).40s/'
+        template=folder+'%(playlist_index|)03d%(playlist_index& - |)s%(title).70s [%(id).24s]'+suffix+'.%(ext)s'
+    elif o['all']:
         # Playlist: own folder named after the playlist, zero-padded order.
         template=folder+'%(playlist_title|playlist|Playlist).60s/%(playlist_index)03d - %(title).70s [%(id).24s]'+suffix+'.%(ext)s'
     else:
@@ -274,6 +342,8 @@ def command(u,o,variant=0):
     a+=['-P',o['dir'],'-o',template,
         '--retry-sleep','http:exp=1:15','--retry-sleep','fragment:exp=1:12','--progress-delta','0.5']
     if fmt in ('MP3','WAV'):a+=['-f','ba/b','-S','abr,asr','-x','--audio-format',fmt.lower(),'--audio-quality','0']
+    elif fmt=='Thumb' or o.get('thumbOnly'):
+        pass
     else:
         h=o['height']
         filt=f'[height<={h}]' if h else ''
@@ -315,18 +385,31 @@ def command(u,o,variant=0):
         # the streams in the right container, and a second ffmpeg pass
         # only costs time. WEBM from an MP4-only source needs recode.
         if fmt=='WEBM':a+=['--recode-video','webm']
-    if o['subs']:a+=['--write-subs','--write-auto-subs','--sub-langs','ar.*,en.*']
-    if o['thumb']:a+=['--write-thumbnail']
+    langs={'ar':'ar.*','en':'en.*','both':'ar.*,en.*'}.get(o.get('subsLang') or ('both' if o.get('subs') else ''),'')
+    if langs:
+        a+=['--write-subs','--write-auto-subs','--sub-langs',langs]
+        if o.get('embedSubs',True) and fmt not in ('MP3','WAV','Photos','Thumb'):
+            a+=['--embed-subs']
+    if o.get('thumbOnly') or fmt=='Thumb':
+        a+=['--skip-download','--write-thumbnail','--convert-thumbnails','jpg']
+    elif o['thumb']:
+        a+=['--write-thumbnail']
     if o['items']:a+=['-I',o['items']]
-    if o['clip']:a+=['--download-sections','*'+o['clip']]
+    clip=normalize_clip(o.get('clip'))
+    if clip:a+=['--download-sections','*'+clip]
     if o['rate']:a+=['-r',str(o['rate'])+'K']
-    if o['all']:
+    if o.get('cookiesFile') and not o.get('cookies') and Path(str(o.get('cookiesFile'))).is_file():
+        a+=['--cookies',str(o['cookiesFile'])]
+    playlist=bool(o['all'] or o.get('channel'))
+    if playlist:
         # Resume a large playlist without re-downloading finished items.
         try:a+=['--download-archive',str(playlist_archive(u,o))]
         except OSError:pass
         # --print implies quiet, so the usual 'Downloading item X of Y' line
         # never appears; print the playlist position explicitly instead.
         a+=['--print','before_dl:PL %(playlist_index)s / %(n_entries,playlist_count)s']
+        if o.get('channel'):
+            a+=['--playlist-end',str(safe_int(o.get('channelLimit'),10,1,500))]
         return a+['--yes-playlist','--ignore-errors','--',u]
     return a+['--no-playlist','--',u]
 def launch(args):
@@ -367,6 +450,82 @@ def inspect_url(u,playlist,cookies=''):
                         if len(data)<=2000000:pic=data
         except Exception:pass
     return (str(d.get('title')),str(d.get('duration_string') or '')+'   '+sizes(d.get('filesize') or d.get('filesize_approx')),rows,pic)
+
+def fetch_thumbnail(url,limit=2000000):
+    if not valid(url or ''):return None
+    try:
+        import ipaddress,socket,requests
+        host=urlsplit(url).hostname
+        if not host or not all(ipaddress.ip_address(x[4][0]).is_global for x in socket.getaddrinfo(host,443)):
+            return None
+        with requests.get(url,stream=True,timeout=6) as r:
+            if r.status_code==200 and r.headers.get('Content-Type','').startswith('image/'):
+                data=r.raw.read(limit+1)
+                if len(data)<=limit:return data
+    except Exception:
+        return None
+    return None
+def quality_sizes(info):
+    """Estimated size per common height from a yt-dlp info dict."""
+    wanted=(2160,1440,1080,720,480,360)
+    best={}
+    for fmt in info.get('formats') or []:
+        height=safe_int(fmt.get('height'),0,0,4320)
+        size=fmt.get('filesize') or fmt.get('filesize_approx') or 0
+        if not height or not size:continue
+        for cap in wanted:
+            if height<=cap+16:
+                prev=best.get(cap)
+                if prev is None or size>prev:best[cap]=int(size)
+    if info.get('filesize') or info.get('filesize_approx'):
+        best[0]=int(info.get('filesize') or info.get('filesize_approx'))
+    return {str(k if k else 'best'):sizes(v) for k,v in best.items()}
+def preview_url(u,cookies=''):
+    """Lightweight metadata for the paste-preview card. Never raises to the UI."""
+    try:
+        a=base()+site_args(u,0,cookies)+['--no-warnings','--skip-download','-J','--no-playlist','--',u]
+        p=launch(a)
+        try:s=p.communicate(timeout=45)[0]
+        except subprocess.TimeoutExpired:
+            stop(p);return None
+        if p.returncode:return None
+        d=json.loads(s)
+        thumb=d.get('thumbnail') or ''
+        return dict(title=str(d.get('title') or u),duration=str(d.get('duration_string') or ''),
+                    thumbnail=thumb,pic=fetch_thumbnail(thumb) if thumb else None,
+                    sizes=quality_sizes(d),extractor=str(d.get('extractor_key') or d.get('extractor') or ''),
+                    webpage=str(d.get('webpage_url') or u),playlist=bool(d.get('_type')=='playlist' or d.get('entries')))
+    except Exception:
+        return None
+def list_playlist(u,cookies='',limit=200):
+    """Flat playlist/channel listing for the visual picker."""
+    a=base()+site_args(u,0,cookies)+['--no-warnings','-J','--flat-playlist','--yes-playlist','--playlist-end',str(safe_int(limit,200,1,500)),'--',u]
+    p=launch(a)
+    try:s=p.communicate(timeout=180)[0]
+    except subprocess.TimeoutExpired:
+        stop(p)
+        raise ValueError('Playlist listing timed out')
+    if p.returncode:raise ValueError(s[-800:] or 'Playlist listing failed')
+    d=json.loads(s)
+    entries=[]
+    for i,e in enumerate(d.get('entries') or [],1):
+        if not e:continue
+        duration=e.get('duration_string') or ''
+        if not duration and e.get('duration'):
+            try:
+                total=int(e['duration']);duration=f'{total//60:02d}:{total%60:02d}'
+            except (TypeError,ValueError):duration=''
+        height=safe_int(e.get('height'),0,0,4320)
+        entries.append(dict(index=safe_int(e.get('playlist_index'),i,1),id=str(e.get('id') or ''),
+                            title=str(e.get('title') or e.get('id') or f'#{i}'),
+                            duration=duration,url=str(e.get('url') or e.get('webpage_url') or ''),
+                            thumbnail=str(e.get('thumbnail') or ''),channel=str(e.get('channel') or e.get('uploader') or d.get('channel') or d.get('uploader') or ''),
+                            height=height,resolution=('4K' if height>=2160 else (f'{height}p' if height else ''))))
+        if len(entries)>=limit:break
+    return dict(title=str(d.get('title') or d.get('playlist_title') or u),
+                url=u,count=len(entries),entries=entries,
+                extractor=str(d.get('extractor_key') or d.get('extractor') or ''),
+                channel=str(d.get('channel') or d.get('uploader') or ''))
 
 
 def ytdlp_stale(version,today=None):

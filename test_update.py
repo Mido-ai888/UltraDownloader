@@ -17,7 +17,7 @@ assert should_check(0, now=100000) and not should_check(99999, now=100000)
 def release_payload(tag='v1.3.0', url=None, size=11, digest=None, **kw):
     asset = {'name': 'Setup.exe', 'size': size,
              'browser_download_url': url or
-             f'https://github.com/mohamed811elkholy/UltraDownloader/releases/download/{tag}/Setup.exe'}
+             f'https://github.com/Mido-ai888/UltraDownloader/releases/download/{tag}/Setup.exe'}
     if digest:
         asset['digest'] = digest
     payload=dict(tag_name=tag, draft=False, prerelease=False, body='notes', assets=[asset])
@@ -47,7 +47,7 @@ class Reply:
 
 assert fetch_latest_release(lambda *a, **k: (_ for _ in ()).throw(OSError('down'))) is None
 assert fetch_latest_release(lambda *a, **k: Reply(403)) is None
-assert fetch_latest_release(lambda *a, **k: Reply(200, release_payload()))['update']
+assert fetch_latest_release(lambda *a, **k: Reply(200, release_payload('v1.4.0')))['update']
 
 # Installer download: size + SHA-256 verified; a wrong fingerprint or
 # size deletes the file and blocks launching

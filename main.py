@@ -1,5 +1,11 @@
 from connect import *
 import updater
+from engine import (clip_from_fields, is_channel_url, is_playlist_url, job_file_missing,
+                    list_playlist, normalize_clip, preview_url)
+from extras import (apply_post_download, clipboard_video_url, compress_video, export_backup,
+                    extract_audio, import_backup, is_video_file, play_complete_sound)
+from bridge import BridgeServer, parse_launch_url
+from picker import PlaylistPicker
 if len(sys.argv) in (4,5) and sys.argv[1]=='--photos' and valid(sys.argv[3]):
     import gallery_dl
     target=Path(sys.argv[2])
@@ -188,7 +194,16 @@ class Window(QMainWindow):
             v=QVBoxLayout(frame)
             v.setContentsMargins(26,19,26,20)
             v.setSpacing(12)
-            v.addWidget(style.label(name,'heading'))
+            heading=style.label(name,'heading')
+            if idx==2:
+                headrow=QHBoxLayout()
+                headrow.addWidget(heading)
+                self.historyCount=style.label('','countBadge')
+                headrow.addWidget(self.historyCount)
+                headrow.addStretch()
+                v.addLayout(headrow)
+            else:
+                v.addWidget(heading)
             pages.append(v)
             if idx in (0,3):
                 area=QScrollArea()
@@ -235,7 +250,23 @@ class Window(QMainWindow):
         self.info.setFixedHeight(154)
         info_font=QFont('Consolas');info_font.setFamilies(['Consolas','Cascadia Mono','IBM Plex Sans Arabic']);info_font.setPixelSize(14);self.info.setFont(info_font)
         preview.addWidget(self.info)
-        self.urls.textChanged.connect(lambda:(setattr(self,'analysisSeq',self.analysisSeq+1),self.previewFrame.hide()))
+        self.previewSeq=0
+        self.previewTimer=QTimer(self)
+        self.previewTimer.setSingleShot(True)
+        self.previewTimer.setInterval(450)
+        self.previewTimer.timeout.connect(self.previewLink)
+        self.quickPreview=style.card(v)
+        self.quickFrame=self.quickPreview.parentWidget()
+        self.quickFrame.setObjectName('previewCard')
+        self.quickFrame.hide()
+        self.quickPic=QLabel()
+        self.quickPic.setFixedSize(112,64)
+        self.quickTitle=style.label('','section')
+        self.quickTitle.setWordWrap(True)
+        self.quickMeta=style.label('','hint')
+        row(self.quickPreview,self.quickPic,self.quickTitle).setStretch(1,1)
+        self.quickPreview.addWidget(self.quickMeta)
+        self.urls.textChanged.connect(self.onUrlsChanged)
         custom=style.card(v)
         self.more=button(t('خيارات إضافية','More options'),lambda:None,glyph=7)
         self.more.setObjectName('more')
@@ -272,13 +303,25 @@ class Window(QMainWindow):
         advanced.hide()
         self.more.toggled.connect(advanced.setVisible)
         self.more.toggled.connect(lambda on:self.theme())
+        self.subsLang=combo([t('بدون ترجمة','No subtitles'),t('العربية','Arabic'),t('الإنجليزية','English'),t('عربي وإنجليزي','Arabic and English')])
+        self.subsLang.setCurrentIndex(safe_int(get('subsLang',0),0,0,3))
+        self.subsLang.currentIndexChanged.connect(lambda n:prefs.setValue('subsLang',n))
         self.sub=style.Switch(t('ترجمة عربية وإنجليزية','AR / EN subtitles'))
-        self.thumb=style.Switch(t('الصورة المصغرة','Thumbnail'))
-        row(details,self.sub,self.thumb)
+        self.sub.hide()
+        self.thumb=style.Switch(t('الصورة المصغرة مع الفيديو','Thumbnail with video'))
+        self.thumbOnly=style.Switch(t('الصورة المصغرة فقط','Thumbnail only'))
+        row(details,self.subsLang,self.thumb,self.thumbOnly)
         self.play=style.Switch(t('قائمة / قناة','Playlist / channel'))
         self.items=edit(t('أرقام مثل 1,3-6 أو فارغ للكل','Items 1,3-6 or blank for all'))
+        self.clipStart=edit(t('بداية 01:20','Start 01:20'))
+        self.clipEnd=edit(t('نهاية 03:45','End 03:45'))
         self.clip=edit('00:00:10-00:01:30')
-        row(details,self.play,self.items,t('مقطع','Clip'),self.clip)
+        self.clip.hide()
+        self.channelLimit=spin(100,safe_int(get('channelLimit',10),10,1,100))
+        self.channelLimit.setMinimum(1)
+        self.channelLimit.valueChanged.connect(lambda n:prefs.setValue('channelLimit',n))
+        row(details,self.play,self.items,t('من','From'),self.clipStart,t('إلى','To'),self.clipEnd)
+        row(details,t('حد القناة','Channel limit'),self.channelLimit,button(t('تحميل الصورة المصغرة','Download thumbnail'),self.downloadThumb))
         self.when=QDateTimeEdit(QDateTime.currentDateTime())
         self.when.setCalendarPopup(True)
         self.when.setLayoutDirection(Qt.LeftToRight)
@@ -295,7 +338,7 @@ class Window(QMainWindow):
         self.pathLabel.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
         self.openFolderButton=button(t('فتح المجلد','Open folder'),self.openSaveFolder,glyph=6)
         self.openFolderButton.setToolTip(t('افتح مجلد الحفظ في مستكشف الملفات','Open the save folder in Explorer'))
-        self.addButton=button(t('تحميل / إضافة إلى القائمة','Download / add to queue'),self.add,True,0)
+        self.addButton=button(t('تحميل / إضافة إلى القائمة','Download / add to queue'),self.addInteractive,True,0)
         self.addButton.setToolTip(t('Ctrl+Enter','Ctrl+Enter'))
         row(custom,button(t('مجلد الحفظ','Save to'),self.folder,glyph=6),self.pathLabel,self.openFolderButton,self.addButton).setStretch(1,1)
         # Ctrl+Enter inside the link box starts the download right away.
@@ -311,16 +354,27 @@ class Window(QMainWindow):
             filt.setMinimumWidth(182)
             sort=combo([t('الأحدث','Newest'),t('الأقدم','Oldest'),t('العنوان','Title'),t('الحالة','State')])
             sort.setMinimumWidth(150)
-            row(page,search,filt,sort).setStretch(0,1)
-            table=QTableWidget(0,5)
-            table.setHorizontalHeaderLabels([t('العنوان','Title'),t('الحالة','State'),t('التقدم والسرعة','Progress and speed'),t('الحجم','Size'),t('الموعد','Scheduled')])
-            table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
+            table=QTableWidget(0,5 if pageIndex==0 else 5)
+            table.history=pageIndex==1
+            if pageIndex==1:
+                table.setColumnCount(5)
+                table.setHorizontalHeaderLabels(['',t('العنوان','Title'),t('الحالة','State'),t('الحجم','Size'),t('الموعد','Scheduled')])
+                table.horizontalHeader().setSectionResizeMode(1,QHeaderView.Stretch)
+                table.setColumnWidth(0,46)
+                table.setColumnWidth(2,168)
+                table.setColumnWidth(3,92)
+                table.setColumnWidth(4,128)
+                title_item=table.horizontalHeaderItem(1)
+                if title_item:title_item.setTextAlignment((Qt.AlignRight if ar else Qt.AlignLeft)|Qt.AlignVCenter)
+            else:
+                table.setHorizontalHeaderLabels([t('العنوان','Title'),t('الحالة','State'),t('التقدم والسرعة','Progress and speed'),t('الحجم','Size'),t('الموعد','Scheduled')])
+                table.horizontalHeader().setSectionResizeMode(0,QHeaderView.Stretch)
+                table.setColumnWidth(1,155)
+                table.setColumnWidth(2,228)
+                table.setColumnWidth(3,82)
+                table.setColumnWidth(4,150)
             table.horizontalHeader().setFixedHeight(50)
-            table.horizontalHeader().setMinimumSectionSize(80)
-            table.setColumnWidth(1,155)
-            table.setColumnWidth(2,228)
-            table.setColumnWidth(3,82)
-            table.setColumnWidth(4,150)
+            table.horizontalHeader().setMinimumSectionSize(40)
             table.setSelectionBehavior(QAbstractItemView.SelectRows)
             table.setSelectionMode(QAbstractItemView.ExtendedSelection)
             table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -332,16 +386,24 @@ class Window(QMainWindow):
             specs=[('pause',t('إيقاف مؤقت','Pause')),('resume',t('استكمال / إعادة','Resume / retry')),('open',t('فتح الملف','Open file')),('folder',t('المجلد','Folder')),('details',t('تفاصيل','Details')),('delete',t('حذف','Delete'))]
             if pageIndex==1:specs=[x for x in specs if x[0]!='pause']  # history holds finished jobs
             table.actions=[k for k,_ in specs]
-            table.controls=[button(label,lambda k=k,w=table:self.action(w,k)) for k,label in specs]
-            row(page,*table.controls)
-            table.bulkControls=[button(t('تنظيف المكتمل والفاشل','Clear done and failed'),self.clearFinished)]
+            table.controls=[]
+            for k,label in specs:
+                b=button(label,lambda k=k,w=table:self.action(w,k))
+                if k=='delete':
+                    b.setObjectName('danger')
+                    table.deleteButton=b
+                table.controls.append(b)
+            table.bulkControls=[button(t('تنظيف السجل','Clear history') if pageIndex==1 else t('تنظيف المكتمل والفاشل','Clear done and failed'),self.clearFinished)]
             table.setContextMenuPolicy(Qt.CustomContextMenu)
             table.customContextMenuRequested.connect(lambda pos,w=table:self.rowMenu(w,pos))
             if pageIndex==0:
+                row(page,search,filt,sort).setStretch(0,1)
+                row(page,*table.controls)
                 table.allControls=[button(t('إيقاف الكل','Pause all'),self.pauseAll),button(t('استكمال الكل','Resume all'),self.resumeAll)]
                 row(page,*table.allControls,*table.bulkControls).addStretch()
             else:
-                row(page,*table.bulkControls).addStretch()
+                toolbar=row(page,search,filt,sort,*table.controls,*table.bulkControls)
+                toolbar.setStretch(0,1)
             table.doubleClicked.connect(lambda index,w=table:self.action(w,'open'))
             table.itemSelectionChanged.connect(lambda w=table:self.controls(w))
             page.addWidget(table,1)
@@ -402,6 +464,10 @@ class Window(QMainWindow):
         self.cookies.setCurrentIndex(safe_int(get('cookies',0),0,0,3))
         self.cookies.currentIndexChanged.connect(lambda n:prefs.setValue('cookies',n))
         row(s,style.label(t('كوكيز المتصفح للمواقع اللي بتطلب تسجيل دخول','Browser cookies for login-walled sites'),'fieldTitle'),self.cookies,style.label(t('اختياري — بيقرأ جلسة المتصفح المختار بس','Optional — reads only the chosen browser session'),'hint'))
+        self.cookiesFile=edit(t('ملف كوكيز يدوي (اختياري)','Manual cookies file (optional)'))
+        self.cookiesFile.setText(str(get('cookiesFile','') or ''))
+        self.cookiesFile.textChanged.connect(lambda text:prefs.setValue('cookiesFile',text))
+        row(s,self.cookiesFile,button(t('اختيار ملف كوكيز','Choose cookies file'),self.pickCookiesFile))
         self.dark=check('dark',t('الوضع الداكن','Dark mode'))
         self.dark.hide()
         self.themeChoice=combo([t('فاتح','Light'),t('داكن','Dark')])
@@ -412,7 +478,13 @@ class Window(QMainWindow):
         row(s,t('المظهر','Appearance'),self.themeChoice)
         self.monitor=check('monitor',t('التقاط الروابط المنسوخة','Capture copied links'))
         self.hideTray=check('tray',t('إغلاق إلى الخلفية','Close to tray'))
-        row(s,self.monitor,self.hideTray)
+        self.notifyDone=check('notifyDone',t('إشعار عند اكتمال التحميل','Notify when a download finishes'),'1')
+        row(s,self.monitor,self.hideTray,self.notifyDone)
+        self.afterQueue=combo([t('بدون إجراء','Do nothing'),t('تشغيل صوت الاكتمال','Play completion sound'),t('سكون الجهاز','Sleep PC'),t('إيقاف تشغيل الجهاز','Shut down PC')])
+        self.afterQueue.setCurrentIndex(safe_int(get('afterQueue',0),0,0,3))
+        self.afterQueue.currentIndexChanged.connect(lambda n:prefs.setValue('afterQueue',n))
+        row(s,t('بعد انتهاء القائمة','When the queue finishes'),self.afterQueue)
+        row(s,button(t('تصدير نسخة احتياطية','Export backup'),self.exportBackup),button(t('استيراد نسخة احتياطية','Import backup'),self.importBackup))
         # SSL bypass option removed from Settings; always verify certificates.
         prefs.setValue('insecure','0')
         class _AlwaysOff:
@@ -442,7 +514,8 @@ class Window(QMainWindow):
         self.tray=QSystemTrayIcon(icon,self)
         self.menu=QMenu()
         self.menu.setAttribute(Qt.WA_TranslucentBackground)
-        self.menu.addAction('Ultra Downloader',self.restore)
+        self.menu.addAction(t('فتح','Open'),self.restore)
+        self.menu.addAction(t('إيقاف / استكمال','Pause / Resume'),self.togglePauseFromTray)
         self.menu.addAction(t('خروج','Quit'),self.quitApp)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(lambda reason:self.restore() if reason==QSystemTrayIcon.Trigger else None)
@@ -457,7 +530,143 @@ class Window(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(800)
         self.refresh()
+        self.lastClip=''
+        self.queueWasBusy=False
+        self.bridge=BridgeServer(lambda url:self.eventData.emit(('bridge',url)))
+        self.bridge.start()
+        launch=parse_launch_url(sys.argv[1:])
+        if launch:
+            self.urls.setPlainText(launch)
+            self.page(0)
 
+    def onUrlsChanged(self):
+        self.analysisSeq+=1
+        self.previewFrame.hide()
+        self.previewSeq+=1
+        self.previewTimer.start()
+    def previewLink(self):
+        u=self.urls.toPlainText().strip().partition('\n')[0].strip()
+        if not valid(u):
+            self.quickFrame.hide()
+            return
+        seq=self.previewSeq
+        cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()]
+        def run():
+            info=preview_url(u,cookies)
+            self.eventData.emit(('preview',(seq,info)))
+        background(run)
+    def showQuickPreview(self,info):
+        if not info:
+            self.quickFrame.hide()
+            return
+        self.quickFrame.show()
+        self.quickTitle.setText(info.get('title') or '')
+        sizes_map=info.get('sizes') or {}
+        bits=[info.get('duration') or '', info.get('extractor') or '']
+        for key in ('best','2160','1080','720'):
+            if sizes_map.get(key):
+                bits.append(('Best' if key=='best' else key+'p')+' ~ '+sizes_map[key])
+        self.quickMeta.setText('  •  '.join(x for x in bits if x))
+        pic=info.get('pic')
+        self.quickPic.clear()
+        if pic:
+            p=QPixmap();p.loadFromData(pic)
+            self.quickPic.setPixmap(p.scaled(self.quickPic.size(),Qt.KeepAspectRatio,Qt.SmoothTransformation))
+    def pickCookiesFile(self):
+        path=QFileDialog.getOpenFileName(self,t('ملف كوكيز','Cookies file'),'','Text (*.txt);;All (*.*)')[0]
+        if path:self.cookiesFile.setText(path)
+    def downloadThumb(self):
+        self.thumbOnly.setChecked(True)
+        self.add()
+    def addInteractive(self):
+        lines=[x.strip() for x in self.urls.toPlainText().splitlines() if x.strip()]
+        first=next((x for x in lines if valid(x)),'')
+        if first and (is_playlist_url(first) or self.play.isChecked()) and not is_channel_url(first) and not self.items.text().strip():
+            cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()]
+            self.note(t('جارٍ قراءة القائمة…','Reading the playlist…'))
+            def run():
+                try:self.eventData.emit(('playlistPick',list_playlist(first,cookies)))
+                except Exception as e:self.eventData.emit(('error',str(e)))
+            background(run)
+            return
+        self.add()
+    def togglePauseFromTray(self):
+        if self.active:self.pauseAll()
+        else:self.resumeAll()
+    def runFfmpegTool(self,path,kind):
+        path=Path(path)
+        self.note(t('جارٍ معالجة ffmpeg…','Running ffmpeg…'))
+        def run():
+            try:
+                out=extract_audio(path) if kind=='audio' else compress_video(path)
+                self.eventData.emit(('ffmpegDone',t('تم الحفظ: ','Saved: ')+out))
+            except Exception as e:
+                self.eventData.emit(('error',str(e)))
+        background(run)
+    def exportBackup(self):
+        path=QFileDialog.getSaveFileName(self,t('تصدير نسخة احتياطية','Export backup'),'ultra-backup.json','JSON (*.json);;ZIP (*.zip)')[0]
+        if not path:return
+        settings={k:get(k) for k in prefs.allKeys()}
+        jobs={str(i):j for i,j in self.jobs.items()}
+        try:
+            export_backup(path,settings,jobs)
+            self.note(t('اتصدرت النسخة الاحتياطية','Backup exported'))
+        except Exception as e:
+            self.note(str(e))
+    def importBackup(self):
+        path=QFileDialog.getOpenFileName(self,t('استيراد نسخة احتياطية','Import backup'),'','JSON (*.json);;ZIP (*.zip)')[0]
+        if not path:return
+        try:
+            settings,jobs=import_backup(path)
+        except Exception as e:
+            return self.note(str(e))
+        for key,value in settings.items():
+            prefs.setValue(key,value)
+        for raw_id,raw in jobs.items():
+            job=normalize_job(raw)
+            if not job:continue
+            i=safe_int(raw_id,0,1) or (max(self.jobs,default=0)+1)
+            self.jobs[i]=job
+            self.save(i,commit=False)
+        self.db.commit()
+        self.refresh()
+        self.note(t('اتستوردت النسخة الاحتياطية. أعد التشغيل لو اتغيرت اللغة.','Backup imported. Restart if the language changed.'))
+    def maybeFinishQueue(self):
+        busy=bool(self.active) or any(j['state'] in (0,1) for j in self.jobs.values())
+        if busy:
+            self.queueWasBusy=True
+            return
+        if not getattr(self,'queueWasBusy',False):
+            return
+        self.queueWasBusy=False
+        action=['none','sound','sleep','shutdown'][self.afterQueue.currentIndex()]
+        if action=='none':return
+        if action=='sound':
+            play_complete_sound()
+            self.note(t('اكتملت قائمة التحميل','Download queue finished'))
+            return
+        self.countdownPower(action)
+    def countdownPower(self,action):
+        box=QMessageBox(self)
+        box.setWindowTitle(t('إجراء بعد التحميل','Post-download action'))
+        seconds={'n':20}
+        def label():
+            verb=t('السكون','sleep') if action=='sleep' else t('إيقاف التشغيل','shut down')
+            return t(f'هيتم {verb} الجهاز بعد {seconds["n"]} ثانية. تقدر تلغي.',
+                     f'The PC will {action} in {seconds["n"]} seconds. You can cancel.')
+        box.setText(label())
+        cancel=box.addButton(t('إلغاء','Cancel'),QMessageBox.RejectRole)
+        timer=QTimer(box)
+        def tick():
+            seconds['n']-=1
+            if seconds['n']<=0:
+                timer.stop();box.accept();apply_post_download(action)
+            else:
+                box.setText(label())
+        timer.timeout.connect(tick)
+        timer.start(1000)
+        box.exec()
+        timer.stop()
     def openHistory(self,replace=False):
         path=DATA/'history.sqlite'
         if replace and path.exists():
@@ -502,8 +711,15 @@ class Window(QMainWindow):
         prefs.setValue('lang','en' if ar else 'ar')
         self.note(t('أعد تشغيل البرنامج لتطبيق اللغة','Restart to apply'))
     def capture(self):
-        u=app.clipboard().text().strip()
-        if self.monitor.isChecked() and valid(u) and u not in self.urls.toPlainText().splitlines():self.urls.appendPlainText(u)
+        u=clipboard_video_url(app.clipboard().text())
+        if not self.monitor.isChecked() or not u:return
+        if u==getattr(self,'lastClip',''):return
+        if u in self.urls.toPlainText().splitlines():
+            self.lastClip=u
+            return
+        self.lastClip=u
+        self.urls.appendPlainText(u)
+        self.note(t('اتضاف رابط من الحافظة','Added a link from the clipboard'))
     def saveBot(self):
         token=self.token.text().strip()
         uid=self.uid.text().strip()
@@ -683,6 +899,35 @@ class Window(QMainWindow):
         if k in ('info','error') and len(event)>2:
             self.analyzing=False
             if event[2]!=self.analysisSeq:return
+        if k=='playlistPick':
+            listing=d
+            if listing and listing.get('entries'):
+                dlg=PlaylistPicker(listing,ar,self.fmt.currentText(),self.quality.currentText(),self)
+                if dlg.exec()!=QDialog.Accepted:return
+                self.items.setText(dlg.items_spec())
+                self.play.setChecked(True)
+                self.add()
+            else:
+                self.add()
+            return
+        if k=='bridge':
+            url=str(d or '').strip()
+            if valid(url):
+                if url not in self.urls.toPlainText().splitlines():
+                    self.urls.appendPlainText(url)
+                self.restore()
+                self.page(0)
+                self.note(t('وصل رابط من إضافة المتصفح','Received a link from the browser extension'))
+            return
+        if k=='preview':
+            seq,info=d if isinstance(d,tuple) else (0,d)
+            if seq!=getattr(self,'previewSeq',0):return
+            self.showQuickPreview(info)
+            return
+        if k=='ffmpegDone':
+            self.note(d)
+            self.refresh()
+            return
         if k=='info':
             title,dur,rows,pic=d
             self.title.setText(title+'\n'+dur)
@@ -775,7 +1020,8 @@ class Window(QMainWindow):
                         else:
                             detail=('100%' if not j.get('silent') else t('100% • فيديو بلا مسار صوت','100% • No audio track'))
                             j.update(state=3,error='',detail=detail)
-                            self.tray.showMessage(t('اكتمل التحميل','Completed'),j['title'])
+                            if getattr(self,'notifyDone',None) is None or self.notifyDone.isChecked():
+                                self.tray.showMessage(t('اكتمل التحميل','Completed'),j['title'])
                             if j.get('remote'):self.deliverBot(j)
                 self.save(d)
                 self.refresh()
@@ -824,13 +1070,17 @@ class Window(QMainWindow):
         lines=[x for x in lines if valid(x)]
         if not lines:return self.note(t('تحقق من الروابط','Check URLs'))
         items='' if remote else self.items.text().strip()
-        clip='' if remote else self.clip.text().strip()
+        clip='' if remote else (normalize_clip(self.clip.text().strip()) or clip_from_fields(self.clipStart.text(),self.clipEnd.text()))
+        if (self.clipStart.text().strip() or self.clipEnd.text().strip() or self.clip.text().strip()) and not remote and not clip:
+            return self.note(t('صيغة المقطع: 01:20 إلى 03:45','Clip format: 01:20 to 03:45'))
         if items and not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?(?:,[1-9]\d*(?:-[1-9]\d*)?)*',items):return self.note('1,3-6')
         if clip and (not re.fullmatch(r'\d\d:[0-5]\d:[0-5]\d-\d\d:[0-5]\d:[0-5]\d',clip) or clip[:8]>=clip[9:]):return self.note('00:00:10-00:01:30')
         # MP4 is the basic format everywhere (bot and manual Best
         # quality included); H.264/AAC is preferred in engine.command
         # so files play in Telegram/iPhone. Height 0 = best available.
-        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt=remote_opts.get('fmt','MP4') if remote else ('MP4' if best else self.fmt.currentText()),height=remote_opts.get('height',0) if remote else (0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1])),subs=self.sub.isChecked() and not remote,thumb=self.thumb.isChecked() and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip,insecure=False)
+        lang=['','ar','en','both'][self.subsLang.currentIndex()] if not remote else ''
+        o=dict(dir=self.dest.text(),group=self.group.currentIndex(),rate=self.rate.value(),cookies=['','chrome','edge','firefox'][self.cookies.currentIndex()],fmt=remote_opts.get('fmt','MP4') if remote else ('MP4' if best else self.fmt.currentText()),height=remote_opts.get('height',0) if remote else (0 if best or not self.quality.currentIndex() else int(self.quality.currentText()[:-1])),subs=bool(lang) and not remote,thumb=(self.thumb.isChecked() or self.thumbOnly.isChecked()) and not remote,all=bool(not remote and (self.play.isChecked() or items)),items=items,clip=clip,insecure=False,subsLang=lang,cookiesFile=self.cookiesFile.text().strip(),channel=False,channelLimit=self.channelLimit.value(),thumbOnly=self.thumbOnly.isChecked() and not remote,embedSubs=True)
+        if o['thumbOnly']:o['fmt']='Thumb'
         if o['fmt'] in ('MP3','WAV','Photos'):o['height']=0
         if o['fmt']=='Photos' and (clip or items or o['all']):
             return self.note(t('ألغِ القص واختيار القائمة عند تحميل الصور','Clear clip and playlist options for photos'))
@@ -844,7 +1094,11 @@ class Window(QMainWindow):
         next_id=max(self.jobs,default=0)+1
         for u in lines:
             job_opts=dict(o)
-            if o['fmt']!='Photos' and is_playlist_url(u):job_opts['all']=True
+            if o['fmt'] not in ('Photos','Thumb') and is_playlist_url(u):job_opts['all']=True
+            if o['fmt'] not in ('Photos','Thumb') and is_channel_url(u):
+                job_opts['all']=True
+                job_opts['channel']=True
+                job_opts['channelLimit']=self.channelLimit.value()
             key=(identity(u,job_opts['all']),tuple(job_opts[k] for k in opt_keys))
             if key[0] in active_ids:
                 active_dup.append(u)
@@ -931,6 +1185,7 @@ class Window(QMainWindow):
         if self.active and time.time()-getattr(self,'lastTickRefresh',0)>1.6:
             self.lastTickRefresh=time.time()
             self.refresh('tick')
+        self.maybeFinishQueue()
     def pollBot(self,uid,off):
         try:self.eventData.emit(('bot',messages(uid,off)))
         except Exception as e:self.eventData.emit(('boterr',str(e)))
@@ -942,6 +1197,7 @@ class Window(QMainWindow):
         try:
             check_folder(j['opts']['dir'])
             photos=j['opts']['fmt']=='Photos'
+            thumb=j['opts'].get('thumbOnly') or j['opts']['fmt']=='Thumb'
             folder=Path(j['opts']['dir'])/'Photos'/str(i) if photos else None
             if photos:folder.mkdir(parents=True,exist_ok=True)
             destination=folder if photos else j['opts']['dir']
@@ -955,7 +1211,7 @@ class Window(QMainWindow):
                     emitted.add(path)
                     emit('file',path)
             def verify(path):
-                if photos:
+                if photos or thumb:
                     from PIL import Image
                     with Image.open(path) as image:image.verify()
                     return True
@@ -963,7 +1219,7 @@ class Window(QMainWindow):
             # A finished file from an earlier attempt: accept it without
             # re-downloading; a corrupt one is moved aside so the fresh
             # download is not blocked by --no-overwrites forever.
-            if not photos and not j['opts']['all']:
+            if not photos and not thumb and not j['opts']['all']:
                 for path in existing_outputs(destination,j['url'],j['opts']):
                     try:
                         if not verify(path):emit('silent',True)
@@ -1030,7 +1286,7 @@ class Window(QMainWindow):
                         elif tag=='FILE':
                             emit('detail',t('جارٍ فحص الملف…','Checking file…'))
                             try:
-                                path=checked_output(v,destination,j['opts']['fmt'])
+                                path=checked_output(v,destination,'Thumb' if thumb else j['opts']['fmt'])
                                 if not verify(path):emit('silent',True)
                             except Exception as err:
                                 bad.append(str(err))
@@ -1110,6 +1366,11 @@ class Window(QMainWindow):
         a_folder=menu.addAction(t('فتح المجلد','Open folder'))
         a_folder.setEnabled(has_file or folder.is_dir())
         a_copy=menu.addAction(t('نسخ الرابط','Copy URL'))
+        a_audio=menu.addAction(t('استخراج الصوت MP3','Extract MP3 audio'))
+        a_compress=menu.addAction(t('ضغط الفيديو','Compress video'))
+        video_ok=has_file and is_video_file(file)
+        a_audio.setEnabled(video_ok)
+        a_compress.setEnabled(video_ok)
         menu.addSeparator()
         a_delete=menu.addAction(t('حذف','Delete'))
         rows=[r.row() for r in table.selectionModel().selectedRows() if r.row()<len(table.ids)]
@@ -1123,6 +1384,8 @@ class Window(QMainWindow):
         elif chosen is a_copy:
             QApplication.clipboard().setText(j['url'])
             self.note(t('اتنسخ الرابط','URL copied'))
+        elif chosen is a_audio:self.runFfmpegTool(file,'audio')
+        elif chosen is a_compress:self.runFfmpegTool(file,'compress')
         elif chosen is a_delete:self.deleteSelected(table)
     def resetOrAdd(self,table):
         for w,search,filt,sort in self.views:
@@ -1174,14 +1437,34 @@ class Window(QMainWindow):
                     try:size=j['size']=Path(j['file']).stat().st_size
                     except OSError:size=0
                 progress=j['detail']
-                if j['opts'].get('all') and j.get('playlist'):
+                if (j.get('opts') or {}).get('all') and j.get('playlist'):
                     progress=j['playlist']+((' • '+progress) if progress else '')
-                for c,x in enumerate([j['title'],states[j['state']],progress,sizes(size),time.strftime('%Y-%m-%d %H:%M',time.localtime(j['at']))]):
+                stamp=time.localtime(j['at'])
+                when=time.strftime('%Y-%m-%d',stamp)+'\n'+time.strftime('%H:%M',stamp)
+                missing=job_file_missing(j)
+                state_text=t('الملف غير موجود','File missing') if missing else states[j['state']]
+                state_role=5 if missing else j['state']
+                title=j['title']
+                if idx:
+                    values=['',title,state_text,sizes(size) if not missing else '—',when]
+                else:
+                    values=[title,states[j['state']],progress,sizes(size),time.strftime('%Y-%m-%d %H:%M',stamp)]
+                for c,x in enumerate(values):
                     item=table.item(r,c)
                     if item is None:item=QTableWidgetItem();table.setItem(r,c,item)
                     if item.text()!=x:item.setText(x);item.setToolTip(x)
-                    if c==1 and item.data(Qt.UserRole)!=j['state']:item.setData(Qt.UserRole,j['state'])
+                    role_col=2 if idx else 1
+                    if c==role_col and item.data(Qt.UserRole)!=(state_role if idx else j['state']):
+                        item.setData(Qt.UserRole,state_role if idx else j['state'])
+                    if idx and c==0:
+                        item.setFlags(Qt.ItemIsEnabled|Qt.ItemIsSelectable|Qt.ItemIsUserCheckable)
+                        item.setCheckState(Qt.Checked if table.selectionModel().isRowSelected(r,QModelIndex()) else Qt.Unchecked)
                     if c:item.setTextAlignment(Qt.AlignCenter)
+            if idx and hasattr(self,'historyCount'):
+                self.historyCount.setText(t(f'{len(ids)} عناصر',f'{len(ids)} items'))
+            if idx and hasattr(table,'deleteButton'):
+                n=len(table.selectionModel().selectedRows())
+                table.deleteButton.setText(t(f'حذف ({n})',f'Delete ({n})') if n else t('حذف','Delete'))
             self.controls(table)
     def pauseJob(self,i,commit=True):
         j=self.jobs[i]
@@ -1266,11 +1549,14 @@ class Window(QMainWindow):
             thread.start()
             threads.append(thread)
         for thread in threads:thread.join(timeout=3)
+        if getattr(self,'bridge',None):self.bridge.stop()
         self.tray.hide()
         prefs.sync()
         app.quit()
     def closeEvent(self,e):
-        if self.hideTray.isChecked() and self.tray.isSystemTrayAvailable():e.ignore();self.hide()
+        tray_ok=self.tray.isSystemTrayAvailable()
+        stay=self.hideTray.isChecked() or bool(self.active) or self.monitor.isChecked()
+        if stay and tray_ok:e.ignore();self.hide()
         else:self.quitApp()
 win=Window()
 win.show()

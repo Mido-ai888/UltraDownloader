@@ -10,7 +10,7 @@ Two independent, deliberately conservative mechanisms:
    verifying it against the release's SHA2-256SUMS.
 
 2. The app itself: checks the official GitHub releases of
-   mohamed811elkholy/UltraDownloader only. Nothing is downloaded or
+   Mido-ai888/UltraDownloader only. Nothing is downloaded or
    installed without the user's explicit approval in the dialog, the
    installer is accepted only from that repository's release assets,
    and its size/SHA-256 are verified against the release metadata
@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-APP_VERSION = '1.2.1'
-APP_REPO = 'mohamed811elkholy/UltraDownloader'
+APP_VERSION = '1.3.0'
+APP_REPO = 'Mido-ai888/UltraDownloader'
 APP_RELEASES_API = f'https://api.github.com/repos/{APP_REPO}/releases/latest'
 YTDLP_RELEASES_API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
 CHECK_INTERVAL = 24 * 3600          # at most one background check a day

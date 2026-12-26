@@ -158,6 +158,8 @@ class Choices(QWidget):
     def currentIndex(self):return self.list.currentIndex()
     def scrollTo(self,index,hint=QAbstractItemView.EnsureVisible):self.list.scrollTo(index,hint)
     def verticalScrollBar(self):return self.list.verticalScrollBar()
+    def visualRect(self,index):return self.list.visualRect(index)
+    def model(self):return self.list.model()
     def choose(self,index):
         if not self.isVisible():
             return
@@ -220,11 +222,24 @@ class Choices(QWidget):
         if app is not None:app.removeEventFilter(self)
         super().hideEvent(event)
         self.box.hidePopup()
+    def _move_choice(self,row):
+        row=max(0,min(self.box.count()-1,row))
+        index=self.box.model().index(row,0)
+        self.list.setCurrentIndex(index)
+        self.list.scrollTo(index,QAbstractItemView.EnsureVisible)
     def keyPressEvent(self,event):
         if event.key() in (Qt.Key_Return,Qt.Key_Enter,Qt.Key_Space):
             self.choose(self.list.currentIndex())
         elif event.key() in (Qt.Key_Escape,Qt.Key_Tab):
             self.hide()
+        elif event.key()==Qt.Key_Down:
+            self._move_choice(self.list.currentIndex().row()+1)
+        elif event.key()==Qt.Key_Up:
+            self._move_choice(self.list.currentIndex().row()-1)
+        elif event.key()==Qt.Key_Home:
+            self._move_choice(0)
+        elif event.key()==Qt.Key_End:
+            self._move_choice(self.box.count()-1)
         else:super().keyPressEvent(event)
     def paintEvent(self,event):
         p=QPainter(self)
@@ -718,9 +733,24 @@ class JobRow(QStyledItemDelegate):
         muted=QColor('#9db8d4' if _dark else '#46617e')
         font=self.table.font();p.setFont(font)
         inner=opt.rect.adjusted(10,4,-10,-4)
-        if index.column()==1:
+        history=bool(getattr(self.table,'history',False))
+        check_col=0 if history else -1
+        title_col=1 if history else 0
+        state_col=2 if history else 1
+        progress_col=-1 if history else 2
+        date_col=self.table.columnCount()-1
+        if index.column()==check_col:
+            checked=index.data(Qt.CheckStateRole)==Qt.Checked or bool(opt.state & QStyle.State_Selected)
+            box=QRectF(inner.center().x()-9,inner.center().y()-9,18,18)
+            p.setPen(QPen(QColor('#2b7de0' if checked else ('#6db3ff' if _dark else '#8fb0d4')),1.4))
+            p.setBrush(QColor('#1668d8') if checked else QColor('#0a1a2e' if _dark else '#ffffff'))
+            p.drawRoundedRect(box,5,5)
+            if checked:
+                p.setPen(QPen(QColor('white'),2.1,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
+                p.drawPolyline(QPolygonF([QPointF(box.left()+4,box.center().y()),QPointF(box.left()+7.5,box.bottom()-5),QPointF(box.right()-4,box.top()+5)]))
+        elif index.column()==state_col:
             state=index.data(Qt.UserRole)
-            colors={0:'#8fb6dd',1:'#2b7de0',2:'#d99a2b',3:'#1f9d6c',4:'#d9534f'}
+            colors={0:'#8fb6dd',1:'#2b7de0',2:'#d99a2b',3:'#1f9d6c',4:'#d9534f',5:'#d99a2b'}
             c=QColor(colors.get(state,'#2b7de0'))
             fm=p.fontMetrics();w=min(inner.width(),fm.horizontalAdvance(text)+46)
             pill=QRectF(inner.center().x()-w/2,inner.center().y()-15,w,30)
@@ -731,7 +761,7 @@ class JobRow(QStyledItemDelegate):
             p.drawEllipse(QPointF(dotx,pill.center().y()),3.5,3.5)
             p.setPen(fg);font.setWeight(QFont.DemiBold);font.setPixelSize(max(13,font.pixelSize()-2));p.setFont(font)
             p.drawText(pill.adjusted(8 if rtl else 18,0,-18 if rtl else -8,0),Qt.AlignCenter,p.fontMetrics().elidedText(text,Qt.ElideRight,int(pill.width())-36))
-        elif index.column()==2:
+        elif index.column()==progress_col:
             small=QFont(font);small.setPixelSize(max(14,font.pixelSize()-3));p.setFont(small)
             p.setPen(muted if text.startswith(('مشكلة','تعذّر','تعذر')) else fg)
             shown=p.fontMetrics().elidedText(text,Qt.ElideRight,int(inner.width()*1.7))
@@ -743,10 +773,21 @@ class JobRow(QStyledItemDelegate):
                 bar=QRectF(inner.left()+10,opt.rect.bottom()-11,inner.width()-20,4)
                 p.setPen(Qt.NoPen);p.setBrush(QColor(109,179,255,45));p.drawRoundedRect(bar,2,2)
                 if pct:p.setBrush(QColor('#2b7de0'));p.drawRoundedRect(QRectF(bar.left(),bar.top(),bar.width()*pct,bar.height()),2,2)
-        elif index.column()==0:
+        elif index.column()==title_col:
             font.setWeight(QFont.Medium);p.setFont(font);p.setPen(fg)
             align=Qt.AlignAbsolute|Qt.AlignVCenter|(Qt.AlignRight if rtl else Qt.AlignLeft)
-            p.drawText(inner,align,p.fontMetrics().elidedText(text,Qt.ElideRight,inner.width()))
+            lines=str(text).split('\n')
+            if len(lines)>1:
+                p.drawText(QRect(inner.left(),inner.top(),inner.width(),inner.height()//2+4),align,p.fontMetrics().elidedText(lines[0],Qt.ElideRight,inner.width()))
+                small=QFont(font);small.setPixelSize(max(13,font.pixelSize()-3));small.setWeight(QFont.Normal);p.setFont(small);p.setPen(muted)
+                p.drawText(QRect(inner.left(),inner.center().y()-2,inner.width(),inner.height()//2),align,p.fontMetrics().elidedText(lines[1],Qt.ElideRight,inner.width()))
+            else:
+                p.drawText(inner,align,p.fontMetrics().elidedText(text,Qt.ElideRight,inner.width()))
+        elif index.column()==date_col and '\n' in str(text):
+            small=QFont(font);small.setPixelSize(max(13,font.pixelSize()-2));p.setFont(small);p.setPen(muted)
+            lines=str(text).split('\n')
+            p.drawText(QRect(inner.left(),inner.top()+2,inner.width(),inner.height()//2),Qt.AlignCenter,lines[0])
+            p.drawText(QRect(inner.left(),inner.center().y()-1,inner.width(),inner.height()//2),Qt.AlignCenter,lines[1] if len(lines)>1 else '')
         else:
             small=QFont(font);small.setPixelSize(max(14,font.pixelSize()-3));p.setFont(small)
             p.setPen(muted);p.drawText(inner,Qt.AlignCenter,p.fontMetrics().elidedText(text,Qt.ElideRight,inner.width()))
@@ -932,6 +973,12 @@ def paint(win,ar):
         QPushButton#primary {{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {primary},stop:1 {hover});color:white;border:1px solid rgba(255,255,255,0.18);padding:10px 24px;border-radius:23px}}
         QPushButton#primary:hover {{background:{hover};color:white}}
         QPushButton#primary:disabled {{background:{line};color:{muted};border-color:{line}}}
+        QPushButton#danger {{background:{'#3a1d24' if dark else '#fdecee'};color:{'#ffb4b0' if dark else '#c2413b'};border:1px solid {'#7a3038' if dark else '#f0c2c0'};border-radius:21px}}
+        QPushButton#danger:hover {{background:{'#5a242c' if dark else '#f9d6d4'};color:{'#ffd0cd' if dark else '#9f2d28'};border-color:{'#c45b5b' if dark else '#e08b86'}}}
+        QPushButton#danger:disabled {{color:{muted};background:{field};border-color:{line}}}
+        QLabel#countBadge {{background:{tint};color:{accent};border:1px solid {line};border-radius:12px;padding:3px 10px;font-weight:650;font-size:13.5px}}
+        QFrame#previewCard {{background:{card};border:1px solid {line};border-radius:22px}}
+        QLabel#resBadge {{background:{tint};color:{accent};border-radius:10px;padding:3px 8px;font-weight:650;font-size:12.5px}}
         QPushButton#more {{border:none;background:transparent;color:{accent};border-radius:18px}}
         QPushButton#more:hover,QPushButton#more:checked {{background:{tint};color:{accent}}}
         QPushButton:focus {{border:2px solid {accent};outline:none}}
@@ -986,6 +1033,8 @@ def paint(win,ar):
                 color='white'
             elif b.objectName()=='nav':
                 color=island_muted
+            elif b.objectName()=='danger':
+                color='#ffb4b0' if dark else '#c2413b'
             else:
                 color=accent
             b.setIcon(symbol(idx,color))

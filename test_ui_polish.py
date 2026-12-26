@@ -1,5 +1,6 @@
 import os, tempfile
 from pathlib import Path
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ['ULTRA_DATA'] = tempfile.mkdtemp(prefix='ultra-ui-')
 exec(Path('main.py').read_text(encoding='utf8').split("if '--smoke'")[0])
 from PySide6.QtTest import QTest

@@ -1,12 +1,13 @@
 import tempfile,os
 from pathlib import Path
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ['ULTRA_DATA']=tempfile.mkdtemp()
 exec(Path('main.py').read_text(encoding='utf8').split("if '--smoke'")[0])
 from PySide6.QtTest import QTest
 win.timer.stop()
 win.showMaximized()
 win.page(1)
-table,search,filt=win.views[0]
+table,search,filt=win.views[0][:3]
 QTest.qWait(600)
 assert table.empty.isVisible()
 win.grab().scaledToWidth(1040,Qt.SmoothTransformation).save('queue-empty.png')
@@ -37,6 +38,7 @@ for dark in (False,True):
 filt.setCurrentIndex(4)
 assert table.ids==[1]
 search.setText('missing')
+QTest.qWait(250)
 assert table.empty.isVisible()
 table.emptyButton.click()
 assert not search.text() and filt.currentIndex()==0 and table.rowCount()==3
